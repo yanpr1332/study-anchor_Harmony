@@ -1,6 +1,7 @@
-import { parseCreateFixedEvent, timesOverlap, weeklyOccurrences } from '../vendor/desktop/fixed-calendar-model';
+import { parseCreateFixedEvent, timesOverlap, validateFixedSlot, weeklyOccurrences } from '../vendor/desktop/fixed-calendar-model';
 import type { BusySlot, FixedEventDraft } from '../vendor/desktop/fixed-calendar-model';
-import { cloneWorkspace, newItem, validDay } from './WorkspaceModel';
+import { personalDeadlineInstant } from '../vendor/desktop/task-reminder-model';
+import { cloneWorkspace, newItem, shiftDay, validDay } from './WorkspaceModel';
 import type { Item, Workspace } from './WorkspaceModel';
 
 export class FixedCourseInput {
@@ -58,6 +59,83 @@ export function applyFixedCourse(data: Workspace, raw: FixedCourseInput, today: 
     item.eventStart=row.slot.startMinute; item.eventDuration=row.slot.durationMinutes;
     if (raw.weeks>1) item.fixedSeriesId=series;
     next.events.push(item);
+  }
+  return next;
+}
+
+
+export function canMoveFixedSeries(row: Item): boolean {
+  const id=row.fixedSeriesId??0;
+  return Number.isSafeInteger(id)&&id>0&&!row.eventUid&&!row.planTaskId;
+}
+
+export class FixedCourseMove {
+  id: number = 0;
+  fromDay: string = '';
+  fromStart: number = 0;
+  day: string = '';
+  start: number = 0;
+  duration: number = 0;
+  fingerprint: string = '';
+}
+
+export function previewFixedCourseMove(data: Workspace, selectedId: number, scope: string,
+  dayDelta: number, minuteDelta: number, now: number): FixedCourseMove[] {
+  const selected = data.events.filter(r=>r.id===selectedId);
+  if (!Number.isSafeInteger(selectedId)||selectedId<1||selected.length!==1||!canMoveFixedSeries(selected[0])||
+      !['one','following','all'].includes(scope) || !Number.isSafeInteger(now) || now<=0 ||
+      !Number.isSafeInteger(dayDelta) || Math.abs(dayDelta)>31 ||
+      !Number.isSafeInteger(minuteDelta) || Math.abs(minuteDelta)>180 || (!dayDelta&&!minuteDelta)) {
+    throw Error('请选择本机重复课程、有效范围和调整量。');
+  }
+  const anchor=selected[0];
+  const series=data.events.filter(r=>r.fixedSeriesId===anchor.fixedSeriesId).sort((a,b)=>
+    a.date.localeCompare(b.date)||a.eventStart-b.eventStart||a.id-b.id);
+  if (!series.length || series.length>16 || series.some(r=>!canMoveFixedSeries(r))) {
+    throw Error('课程系列状态不完整，未调整。');
+  }
+  const index=series.findIndex(r=>r.id===selectedId);
+  const targets=scope==='one'?[anchor]:scope==='following'?series.slice(index):series;
+  const ids=new Set<number>();
+  const moves: FixedCourseMove[]=[];
+  const available: BusySlot[]=[];
+  for (const row of targets) {
+    if (!Number.isSafeInteger(row.id)||row.id<1||ids.has(row.id)||
+        data.events.filter(e=>e.id===row.id).length!==1) throw Error('课程记录无法唯一识别，未调整。');
+    let from: BusySlot;
+    let to: BusySlot;
+    try {
+      from=validateFixedSlot(row.date,row.eventStart,row.eventDuration);
+      to=validateFixedSlot(shiftDay(row.date,dayDelta),row.eventStart+minuteDelta,row.eventDuration);
+    } catch { throw Error('调整会跨午夜或日期无效，未调整。'); }
+    const was=personalDeadlineInstant(from.day,from.startMinute);
+    const will=personalDeadlineInstant(to.day,to.startMinute);
+    if (was===null||will===null||was<=now||will<=now) throw Error('不调整已开始的课程，也不能移入过去。');
+    ids.add(row.id);
+    const entry=new FixedCourseMove();
+    entry.id=row.id;entry.fromDay=row.date;entry.fromStart=row.eventStart;
+    entry.day=to.day;entry.start=to.startMinute;entry.duration=to.durationMinutes;
+    entry.fingerprint=JSON.stringify(row);
+    moves.push(entry);
+    available.push(to);
+  }
+  const outside=data.events.filter(row=>!ids.has(row.id)).map(busy);
+  if (available.some((a,i)=>outside.some(b=>timesOverlap(a,b))||
+      available.some((b,j)=>i!==j&&timesOverlap(a,b)))) {
+    throw Error('目标时间与现有日程冲突，未移动任何课程。');
+  }
+  return moves;
+}
+
+export function applyFixedCourseMove(data: Workspace, id: number, scope: string, dayDelta: number, minuteDelta: number,
+  now: number, reviewed: FixedCourseMove[], confirmed: boolean): Workspace {
+  if (!confirmed) throw Error('请先预览后确认调整。');
+  const fresh=previewFixedCourseMove(data,id,scope,dayDelta,minuteDelta,now);
+  if (JSON.stringify(fresh)!==JSON.stringify(reviewed)) throw Error('课程或调整范围已变化，请重新预览。');
+  const next=cloneWorkspace(data);
+  for (const row of next.events) {
+    const move=fresh.find(entry=>entry.id===row.id);
+    if (move) { row.date=move.day;row.eventStart=move.start; }
   }
   return next;
 }
