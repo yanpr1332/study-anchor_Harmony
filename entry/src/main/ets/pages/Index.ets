@@ -25,7 +25,7 @@ import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../da
 import { armFocus, settleFocus, pauseFocus, resumeFocus, focusMinutesStep, focusRemainingSeconds, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
-import { AgendaDay, weekAgenda } from '../data/WeekAgenda';
+import { AgendaDay, MonthCell, MonthWeek, MONTH_WEEKDAYS, weekAgenda, monthAgenda, offsetCalendarMonth } from '../data/WeekAgenda';
 
 @Entry
 @Component
@@ -77,7 +77,8 @@ struct Index {
   @State csvPreview: PortableTask[] = [];
   @State detail: string = '';
   @State date: string = dayKey(new Date());
-  @State calendarWeekly: boolean = false;
+  @State calendarView: number = 0;
+  @State calendarMonth: string = offsetCalendarMonth(dayKey(new Date()),0);
   @State query: string = '';
   @State edit: number = 0;
   @State reveal: number = 0;
@@ -1733,10 +1734,10 @@ struct Index {
 
   moveWeek(delta: number): void {
     const target=shiftDay(this.calendarDate(),delta*7);
-    if (validDay(target)) this.openAgendaDate(target,true);
+    if (validDay(target)) this.openAgendaDate(target,1);
   }
 
-  openAgendaDate(day: string, weekly: boolean): void {
+  openAgendaDate(day: string, view: number): void {
     if (!validDay(day) || this.busy) return;
     if (this.date!==day) {
       this.clearForm();
@@ -1746,14 +1747,14 @@ struct Index {
       this.fixedMoveDraft=[];
     }
     this.date=day;
-    this.calendarWeekly=weekly;
+    this.calendarView=view;
   }
 
   @Builder weekPanel() {
     Row({space:6}) {
       Button('上周').fontSize(13).layoutWeight(1).onClick(()=>{this.moveWeek(-1);})
       Button('今天').fontSize(13).layoutWeight(1)
-        .onClick(()=>{this.openAgendaDate(dayKey(new Date()),true);})
+        .onClick(()=>{this.openAgendaDate(dayKey(new Date()),1);})
       Button('下周').fontSize(13).layoutWeight(1).onClick(()=>{this.moveWeek(1);})
     }.width('100%')
     Text('周一至周日 · 点日期查看和编辑当天记录').fontSize(13).fontColor('#375749')
@@ -1761,7 +1762,7 @@ struct Index {
       Column({space:5}) {
         Button(d.weekday+' '+d.day+(d.day===dayKey(new Date())?' · 今天':''))
           .fontSize(13).width('100%').backgroundColor(d.day===this.date?this.green:'#5D7667')
-          .onClick(()=>{this.openAgendaDate(d.day,false);})
+          .onClick(()=>{this.openAgendaDate(d.day,0);})
         Text('日程 '+d.events.length+' · 截止待办 '+d.tasks.length).fontSize(13).fontColor(this.ink)
         ForEach(d.events.slice(0,2),(event: Item)=>{
           Text((event.eventDuration===1440?'全天':event.eventStart>=0?eventTime(event.eventStart,event.eventDuration):'未定时间')
@@ -1778,16 +1779,66 @@ struct Index {
     },(d: AgendaDay):string=>d.day+':'+(d.day===this.date).toString())
   }
 
+  changeMonth(delta: number): void {
+    if (this.busy) return;
+    const target=offsetCalendarMonth(this.calendarMonth,delta);
+    if (target) this.calendarMonth=target;
+  }
+
+  @Builder monthPanel() {
+    Row({space:6}) {
+      Button('上月').fontSize(13).layoutWeight(1).backgroundColor('#5D7667')
+        .onClick(()=>{this.changeMonth(-1);})
+      Button('今天').fontSize(13).layoutWeight(1).backgroundColor(this.green)
+        .onClick(()=>{
+          const today=dayKey(new Date());
+          this.openAgendaDate(today,2);
+          this.calendarMonth=offsetCalendarMonth(today,0);
+        })
+      Button('下月').fontSize(13).layoutWeight(1).backgroundColor('#5D7667')
+        .onClick(()=>{this.changeMonth(1);})
+    }.width('100%')
+    Text(this.calendarMonth.slice(0,4)+' 年 '+Number(this.calendarMonth.slice(5,7)).toString()+' 月')
+      .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.ink)
+    Row({space:3}) {
+      ForEach(MONTH_WEEKDAYS,(label: string)=>{
+        Text(label).layoutWeight(1).textAlign(TextAlign.Center).fontSize(13).fontColor(this.ink)
+      },(label: string):string=>label)
+    }.width('100%')
+    ForEach(monthAgenda(this.data,this.calendarMonth),(w: MonthWeek)=>{
+      Row({space:3}) {
+        ForEach(w.cells,(cell: MonthCell)=>{
+          if (cell.day) {
+            Button(cell.label+(cell.events+cell.tasks>0?'·':'')).fontSize(14).layoutWeight(1).height(38)
+              .padding(0).borderRadius(8)
+              .backgroundColor(cell.day===this.date?this.green:cell.day===dayKey(new Date())?'#C6E4D2':'#FFFFFF')
+              .fontColor(cell.day===this.date?'#FFFFFF':this.ink)
+              .onClick(()=>{this.openAgendaDate(cell.day,0);})
+          } else {
+            Text('').layoutWeight(1).height(38)
+          }
+        },(cell: MonthCell,i: number): string=>cell.day+':'+i+':'+(cell.day===this.date)+':'+(cell.events+cell.tasks>0))
+      }.width('100%')
+    },(w: MonthWeek):string=>this.calendarMonth+':'+w.index)
+    Text('· 有日程或截止待办；点击日期可查看和编辑').fontSize(13).fontColor('#375749')
+  }
+
   @Builder records() {
     if (this.tab === 2) {
       Row({space:8}) {
-        Button('日视图').layoutWeight(1).backgroundColor(!this.calendarWeekly?this.green:'#5D7667')
-          .onClick(()=>{this.calendarWeekly=false;})
-        Button('周视图').layoutWeight(1).backgroundColor(this.calendarWeekly?this.green:'#5D7667')
-          .onClick(()=>{this.openAgendaDate(this.calendarDate(),true);})
+        Button('日视图').layoutWeight(1).backgroundColor(this.calendarView===0?this.green:'#5D7667')
+          .onClick(()=>{this.calendarView=0;})
+        Button('周视图').layoutWeight(1).backgroundColor(this.calendarView===1?this.green:'#5D7667')
+          .onClick(()=>{this.openAgendaDate(this.calendarDate(),1);})
+        Button('月视图').layoutWeight(1).backgroundColor(this.calendarView===2?this.green:'#5D7667')
+          .onClick(()=>{
+            if (this.calendarView!==2) this.calendarMonth=offsetCalendarMonth(this.calendarDate(),0);
+            this.calendarView=2;
+          })
       }.width('100%')
     }
-    if (this.tab===2 && this.calendarWeekly) { this.weekPanel() }
+    if (this.tab===2 && this.calendarView===1) { this.weekPanel() }
+    else if (this.tab===2 && this.calendarView===2) { this.monthPanel() }
     else { this.dayRecords() }
   }
 
