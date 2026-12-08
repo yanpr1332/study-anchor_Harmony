@@ -18,6 +18,7 @@ async function harness(path, mocks) {
         for (const [key,value] of Object.entries(mocks[name])) this.setExport(key,value);
       },{context});
       if (name === '../vendor/desktop/canvas-model') return load('vendor/desktop/canvas-model.ts');
+      if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
     });
     return mod;
@@ -119,4 +120,26 @@ test('cancel, wrong type, oversized file and invalid UTF-8 fail without returnin
   const invalid=await fileHarness({bytes:Uint8Array.from([0xff,0xfe])});
   await assert.rejects(invalid.api.selectText({},['.md']));
   assert.equal(invalid.closes(),1);
+});
+
+async function transcripts(){
+  return harness('data/TranscriptBridge.ts',{'@kit.ArkTS':{util:{}}});
+}
+
+test('retains SRT and WebVTT timing and searchable text without interpreting tags',async()=>{
+  const {knowledgeTranscript}=await transcripts();
+  assert.equal(knowledgeTranscript('1\r\n00:00:01,250 --> 00:00:03,000\r\n<i>课程笔记</i>\r\n','.srt'),
+    '[00:00:01.250 --> 00:00:03.000]\n课程笔记');
+  assert.equal(knowledgeTranscript('WEBVTT\n\nNOTE ignored\n\ncue\n00:02.000 --> 00:09.000 align:start\nA &amp; B\n','.vtt'),
+    '[00:00:02.000 --> 00:00:09.000]\nA & B');
+});
+
+test('rejects unsupported, malformed, empty or oversized subtitles without returning partial text',async()=>{
+  const {knowledgeTranscript}=await transcripts();
+  assert.throws(()=>knowledgeTranscript('data','.pdf'),/仅支持/);
+  assert.throws(()=>knowledgeTranscript('00:03.000 --> 00:04.000\nText','.vtt'),/WEBVTT/);
+  assert.throws(()=>knowledgeTranscript('1\n00:00:02,000 --> 00:00:01,000\nBackwards','.srt'),/时间码无效/);
+  assert.throws(()=>knowledgeTranscript('WEBVTT\n\nNOTE no cues','.vtt'),/没有带有效时间码/);
+  const large=[1,2,3].map(i=>i+'\n00:00:00,000 --> 00:00:01,000\n'+'A'.repeat(14000)).join('\n\n');
+  assert.throws(()=>knowledgeTranscript(large,'.srt'),/未截断/);
 });

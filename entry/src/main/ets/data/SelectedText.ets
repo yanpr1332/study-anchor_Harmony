@@ -5,6 +5,7 @@ import { util } from '@kit.ArkTS';
 export class SelectedText {
   name: string = '';
   suffix: string = '';
+  summary: string = '';
   text: string = '';
 }
 

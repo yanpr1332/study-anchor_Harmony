@@ -1,3 +1,4 @@
+import { knowledgeTranscript } from '../data/TranscriptBridge';
 import { common } from '@kit.AbilityKit';
 import { SelectedText, selectText } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
@@ -157,7 +158,8 @@ struct Index {
     const screen = this.tab;
     this.busy = true;
     try {
-      const suffixes: string[] = screen === 1 ? ['.csv'] : screen === 2 ? ['.ics'] : ['.md','.txt'];
+      const suffixes: string[] = screen === 1 ? ['.csv'] : screen === 2 ? ['.ics'] : ['.md','.txt','.srt','.vtt'];
+      if (screen === 3) this.pickedKnowledge = null;
       const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,suffixes);
       if (!picked || this.tab !== screen) return;
       if (screen < 3 && picked.text.length > 120000) throw Error('该导入入口最多支持 120000 字符。');
@@ -170,6 +172,10 @@ struct Index {
         this.icsText = picked.text;
         this.previewICS();
       } else {
+        if (picked.suffix === '.vtt' || picked.suffix === '.srt') {
+          picked.text = knowledgeTranscript(picked.text,picked.suffix);
+          picked.summary = '将字幕正文和每段时间码保存为可搜索的本机笔记。';
+        }
         if (picked.text.length > 40000) throw Error('知识正文超过 40000 字符，未截断或导入。');
         this.pickedKnowledge = picked;
         this.notice = '确认后才把选中的文件内容写入本机知识库。';
@@ -198,7 +204,7 @@ struct Index {
     note.detail = picked.text;
     note.sourceFile = picked.name;
     next.notes.unshift(note);
-    if (await this.save(next,'已保存完整原文，仅在本机。')) {
+    if (await this.save(next,picked.summary ? '已保存带时间码的字幕，仅在本机。' : '已保存完整原文，仅在本机。')) {
       this.pickedKnowledge = null;
       this.openNote = note.id;
       this.query = '';
@@ -537,12 +543,15 @@ struct Index {
   }
 
   @Builder knowledgeImport() {
-    Button('从系统文件导入 MD / TXT').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
+    Button('导入 MD / TXT / SRT / VTT').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
     if (this.pickedKnowledge !== null) {
+      if (this.pickedKnowledge.summary) {
+        Text(this.pickedKnowledge.summary).fontSize(13).fontColor('#375749')
+      }
       Text(this.pickedKnowledge.name + ' · ' + this.pickedKnowledge.text.length + ' 字符').fontWeight(FontWeight.Bold).fontColor(this.ink)
       Text(this.pickedKnowledge.text.slice(0,400)).fontColor(this.ink)
       Row({space:8}) {
-        Button('确认保存完整原文').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveKnowledgeFile(); })
+        Button(this.pickedKnowledge.summary ? '确认保存字幕' : '确认保存完整原文').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveKnowledgeFile(); })
         Button('取消').backgroundColor('#5D7667').onClick(() => { this.pickedKnowledge = null; })
       }
     }

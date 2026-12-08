@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | 任务 | 本地待办、逾期日期、CSV 原版解析；原生选择 CSV | 桌面列映射、依赖及提醒、来回导入导出 |
 | 课务与日历 | ICS 可导入；Canvas 课程/作业只读连接 | 本人依学校权限授权实测；后续受管 OAuth、课程日程与变更、jAccount 授权、Google/Outlook 日历 |
-| 知识与复习 | 本地笔记、检索、复习卡；原生选择 MD/TXT | PDF、文档、OCR/ASR、图谱、可追溯引用和本地向量索引 |
+| 知识与复习 | 本地笔记、检索、复习卡；原生选择 MD/TXT/SRT/VTT | PDF、文档、OCR/ASR、图谱、可追溯引用和本地向量索引 |
 | 邮箱/外部笔记 | 未接入 | 校邮只读优先；逐次批准的发信；Notion 权限和撤权 |
 | 规划与 AI | 离线规则规划 | AI 项目授权边界、模型连接和不自动应用的计划草案 |
 | 工作台、专注、奖励 | 基本本机工作台、计时、积分 | 安装包升级、通知和设备权限验证；不照搬桌面系统拦截 |
@@ -53,3 +53,9 @@
 Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样复用。鸿蒙负责 HTTPS 传输及文件选择；Canvas 只读 GET，固定主机并关闭自动跳转，默认不发送账号数据。课程和单门课程的作业各限请求第一页 100 条，不冒充全量同步。读取结果只在明确确认后保存至本机；同来源作业保留本地版本。知识文件单份最多 40000 字符；不截断、不扫描、不跟随文档内链接。真实 Canvas 需要符合[交大平台要求](https://etc.sjtu.edu.cn/ccenter.html)，接口语义见 [Canvas 作业 API](https://institution.instructure.com/doc/api/assignments.html)。
 
 0.4.0 验证：DevEco SDK 构建成功；本地 Mate 90 Pro 模拟器打开系统选取器，从 Download 选择合成 Markdown，预览全文，确认后出现本机笔记；既有待办、日历和积分仍可见。Canvas 入口打开；没有接入真实学校 Token 或读取实际作业。
+
+## 0.5.0 字幕知识
+
+- 直接复制桌面 `timed-transcript.ts`（原始 blob `659075a5fa795e396cbea105d268953c8821a93f`）。运行副本只适配 UTF-8 编码 API。原有解析规则、时间码和纯文本转换不重写。
+- 系统选择 SRT/WebVTT 后保留有效段落的起止时间，按文件顺序呈现为一条可搜索的本机笔记。预览后才写入；单文件 512 KiB、正文 40000 字符，无静默截断。不含原音视频、自动转写或云同步。
+- PDF：DevEco SDK 能编译原生原型，但所选 Mate 90 Pro 模拟器的系统映像未声明 [PDF Kit 的 PDFService.Core 能力](https://developer.huawei.com/consumer/en/doc/harmonyos-references/pdf-arkts-pdfservice/)，未能验收提取，故不计入已迁移；扫描件 OCR 也未接入。
