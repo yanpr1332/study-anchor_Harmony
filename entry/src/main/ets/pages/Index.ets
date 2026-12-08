@@ -1,4 +1,7 @@
 import { common } from '@kit.AbilityKit';
+import { SelectedText, selectText } from '../data/SelectedText';
+import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
+import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { PortableEvent, readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
 import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
@@ -17,6 +20,14 @@ struct Index {
   @State icsOpen: boolean = false;
   @State icsText: string = '';
   @State icsDraft: PortableEvent[] = [];
+  @State pickedKnowledge: SelectedText | null = null;
+  @State openNote: number = 0;
+  @State canvasToken: string = '';
+  @State courses: CourseChoice[] = [];
+  @State canvasDraft: CanvasPreview[] = [];
+  @State canvasConnected: boolean = false;
+  @State courseName: string = '';
+  private canvasSession?: CanvasReadSession;
   @State csvOpen: boolean = false;
   @State csv: string = '';
   @State csvPreview: PortableTask[] = [];
@@ -31,7 +42,7 @@ struct Index {
   @State seconds: number = 0;
   private readonly store: LocalStore = new LocalStore();
   private interval: number = -1;
-  private readonly labels: string[] = ['工作台','待办','日历','知识','复习','专注','规划','奖励'];
+  private readonly labels: string[] = ['工作台','待办','日历','知识','复习','专注','规划','奖励','Canvas'];
   private readonly green: string = '#246557';
   private readonly ink: string = '#193D33';
 
@@ -42,6 +53,7 @@ struct Index {
 
   aboutToDisappear(): void {
     clearInterval(this.interval);
+    this.resetCanvas();
   }
 
   async load(): Promise<void> {
@@ -76,6 +88,9 @@ struct Index {
 
   go(index: number): void {
     if (this.busy || this.tab === index) return;
+    if (this.tab === 8) this.resetCanvas();
+    this.pickedKnowledge = null;
+    this.openNote = 0;
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -100,8 +115,8 @@ struct Index {
     const screen = this.tab;
     let title = this.title.trim();
     const detail = this.detail.trim();
-    if (!title || title.length > 80 || detail.length > 1400) {
-      this.notice = '标题必填，正文最多 1400 字。';
+    if (!title || title.length > 80 || detail.length > (screen === 3 ? 40000 : 1400)) {
+      this.notice = '标题必填，正文超过本页限制。';
       return;
     }
     if ((screen === 2 || (screen === 1 && detail !== '')) &&
@@ -135,6 +150,126 @@ struct Index {
     this.title = item.title;
     this.detail = this.tab === 1 ? item.date : item.detail;
     this.notes = this.tab === 1 ? item.detail : '';
+  }
+
+  async pickFile(): Promise<void> {
+    if (this.busy || !this.ready || this.tab < 1 || this.tab > 3) return;
+    const screen = this.tab;
+    this.busy = true;
+    try {
+      const suffixes: string[] = screen === 1 ? ['.csv'] : screen === 2 ? ['.ics'] : ['.md','.txt'];
+      const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,suffixes);
+      if (!picked || this.tab !== screen) return;
+      if (screen < 3 && picked.text.length > 120000) throw Error('该导入入口最多支持 120000 字符。');
+      if (screen === 1) {
+        this.csvOpen = true;
+        this.csv = picked.text;
+        this.previewCSV();
+      } else if (screen === 2) {
+        this.icsOpen = true;
+        this.icsText = picked.text;
+        this.previewICS();
+      } else {
+        if (picked.text.length > 40000) throw Error('知识正文超过 40000 字符，未截断或导入。');
+        this.pickedKnowledge = picked;
+        this.notice = '确认后才把选中的文件内容写入本机知识库。';
+      }
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '无法读取选中的文件。';
+    } finally { this.busy = false; }
+  }
+
+  async saveKnowledgeFile(): Promise<void> {
+    const picked = this.pickedKnowledge;
+    if (!picked) return;
+    if (this.data.notes.some((r: Item): boolean => r.detail === picked.text)) {
+      this.notice = '相同正文已经入库，未新增。';
+      this.pickedKnowledge = null;
+      return;
+    }
+    if (this.data.notes.length >= 300 ||
+        this.data.notes.reduce((sum: number,r: Item): number => sum+r.detail.length,0) + picked.text.length > 750000) {
+      this.notice = '本机知识库空间已满，未导入。';
+      return;
+    }
+    const next = cloneWorkspace(this.data);
+    const note = newItem(next,picked.name.slice(0,-picked.suffix.length).trim().slice(0,80) || '导入文档',
+      '',dayKey(new Date()));
+    note.detail = picked.text;
+    note.sourceFile = picked.name;
+    next.notes.unshift(note);
+    if (await this.save(next,'已保存完整原文，仅在本机。')) {
+      this.pickedKnowledge = null;
+      this.openNote = note.id;
+      this.query = '';
+    }
+  }
+
+  resetCanvas(): void {
+    if (this.canvasSession) {
+      try { this.canvasSession.close(); } catch (_error) { /* no credential logging */ }
+    }
+    this.canvasSession = undefined;
+    this.canvasConnected = false;
+    this.canvasToken = '';
+    this.courses = [];
+    this.canvasDraft = [];
+    this.courseName = '';
+  }
+
+  async connectCanvas(): Promise<void> {
+    if (this.busy || !this.canvasToken.trim()) return;
+    const token = this.canvasToken;
+    this.resetCanvas();
+    this.busy = true;
+    this.notice = '正通过 HTTPS 只读读取本人课程…';
+    try {
+      this.canvasSession = new CanvasReadSession(token);
+      this.courses = await this.canvasSession.courses();
+      this.canvasConnected = true;
+      this.notice = '读取 ' + this.courses.length + ' 门课程；只读取第一页（最多 100 门）。';
+    } catch (error) {
+      this.resetCanvas();
+      this.notice = error instanceof Error ? error.message : 'Canvas 连接失败。';
+    } finally { this.busy = false; }
+  }
+
+  async selectCourse(course: CourseChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy) return;
+    this.busy = true;
+    this.canvasDraft = [];
+    this.courseName = course.name;
+    try {
+      this.canvasDraft = await session.assignments(course.id);
+      this.notice = '预览 ' + this.canvasDraft.length + ' 个作业（最多 100 个），尚未写入待办。';
+    } catch (error) {
+      this.resetCanvas();
+      this.notice = error instanceof Error ? error.message : 'Canvas 读取失败。';
+    } finally { this.busy = false; }
+  }
+
+  async saveCanvas(): Promise<void> {
+    if (this.canvasDraft.length === 0) return;
+    const next = cloneWorkspace(this.data);
+    let added: number = 0;
+    try {
+      for (const a of this.canvasDraft) {
+        if (next.tasks.some((row: Item): boolean => row.canvasKey === a.sourceKey)) continue;
+        const row = newItem(next,a.title,'Canvas · ' + this.courseName,'');
+        if (a.dueAt) {
+          const [y,m,d,h,min] = ianaParts(new Date(a.dueAt),deviceTimeZone());
+          row.date = y.toString().padStart(4,'0') + '-' + m.toString().padStart(2,'0') + '-' + d.toString().padStart(2,'0');
+          row.dueMinute = h*60 + min;
+        }
+        row.canvasKey = a.sourceKey;
+        next.tasks.push(row);
+        added++;
+      }
+    } catch (_error) { this.notice = '无法安全转换截止时区，未导入。'; return; }
+    if (next.tasks.length > 300) { this.notice = '待办空间不足，未导入任何记录。'; return; }
+    const result = '新增 ' + added + ' · 已有 ' + (this.canvasDraft.length-added) + '（保留本机版本）';
+    if (await this.save(next,result)) this.canvasDraft = [];
   }
 
   previewICS(): void {
@@ -344,7 +479,11 @@ struct Index {
   @Builder row(item: Item) {
     Column({space:7}) {
       Text((item.done ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
-      if (this.tab !== 4 && item.detail) { Text(item.detail).fontSize(14).fontColor('#375749') }
+      if (this.tab !== 4 && item.detail) {
+        Text(this.tab === 3 && this.openNote !== item.id ? item.detail.slice(0,280) : item.detail)
+          .fontSize(14).fontColor('#375749')
+      }
+      if (this.tab === 3 && item.sourceFile) { Text('原文件：' + item.sourceFile).fontSize(12).fontColor('#375749') }
       if (this.tab === 2 && (item.eventStart ?? -1) >= 0) {
         Text(eventTime(item.eventStart,item.eventDuration)).fontSize(14).fontColor(this.ink)
         if (item.eventLocation) { Text(item.eventLocation).fontSize(13).fontColor('#375749') }
@@ -363,6 +502,10 @@ struct Index {
           Button('记住了').fontSize(13).backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.grade(item,true); })
           Button('再复习').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.grade(item,false); })
         }
+        if (this.tab === 3 && item.detail.length > 280) {
+          Button(this.openNote === item.id ? '收起正文' : '查看全文').fontSize(13).backgroundColor(this.green)
+            .onClick(() => { this.openNote = this.openNote === item.id ? 0 : item.id; })
+        }
         Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
@@ -377,7 +520,7 @@ struct Index {
           .onChange((s: string) => { this.detail = s; })
         TextInput({placeholder:'备注（可选）',text:this.notes}).maxLength(1400).onChange((s:string) => { this.notes = s; })
       } else {
-        TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(1400)
+        TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(this.tab === 3 ? 40000 : 1400)
           .height(this.tab === 3 ? 95 : 66).onChange((s: string) => { this.detail = s; })
       }
       Row({space:8}) {
@@ -393,10 +536,51 @@ struct Index {
     this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
   }
 
+  @Builder knowledgeImport() {
+    Button('从系统文件导入 MD / TXT').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
+    if (this.pickedKnowledge !== null) {
+      Text(this.pickedKnowledge.name + ' · ' + this.pickedKnowledge.text.length + ' 字符').fontWeight(FontWeight.Bold).fontColor(this.ink)
+      Text(this.pickedKnowledge.text.slice(0,400)).fontColor(this.ink)
+      Row({space:8}) {
+        Button('确认保存完整原文').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveKnowledgeFile(); })
+        Button('取消').backgroundColor('#5D7667').onClick(() => { this.pickedKnowledge = null; })
+      }
+    }
+  }
+
+  @Builder canvasPane() {
+    Text('交大 Canvas · 只读').fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.ink)
+    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；不提交作业、不更改学校数据。')
+      .fontSize(13).fontColor('#375749')
+    if (!this.canvasConnected) {
+      TextInput({placeholder:'在本机输入 Canvas Token',text:this.canvasToken}).type(InputType.Password).maxLength(4096)
+        .enabled(!this.busy).onChange((s:string) => { this.canvasToken = s; })
+      Button('连接并读取课程').backgroundColor(this.green).enabled(!this.busy && this.canvasToken.trim().length > 0)
+        .onClick(() => { this.connectCanvas(); })
+    } else {
+      Button('断开连接').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => {
+        this.resetCanvas(); this.notice = '已断开。已导入的本机待办不删除。';
+      })
+      if (this.canvasDraft.length > 0) {
+        Text(this.courseName).fontWeight(FontWeight.Bold).fontColor(this.ink)
+        ForEach(this.canvasDraft.slice(0,12),(a:CanvasPreview) => {
+          Text(a.title + (a.dueAt ? ' · ' + a.dueAt : ' · 无截止')).fontSize(13).fontColor(this.ink)
+        },(a:CanvasPreview): string => a.sourceKey)
+        Button('确认导入 ' + this.canvasDraft.length + ' 项作业').backgroundColor(this.green).enabled(!this.busy)
+          .onClick(() => { this.saveCanvas(); })
+      }
+      Text('选择一门课读取其作业').fontColor(this.ink)
+      ForEach(this.courses,(c:CourseChoice) => {
+        Button(c.name).width('100%').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.selectCourse(c); })
+      },(c:CourseChoice):string => c.id.toString())
+    }
+  }
+
   @Builder icsImport() {
     Button(this.icsOpen ? '收起 ICS 导入' : '导入桌面日历 ICS').backgroundColor('#5D7667')
       .onClick(() => { this.icsOpen = !this.icsOpen; })
     if (this.icsOpen) {
+      Button('选择 .ics 文件').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
       Text('粘贴 ICS 文本，最多 120000 字符。只新增，不覆盖或删除已存事件。').fontSize(13).fontColor('#375749')
       TextArea({placeholder:'粘贴 ICS', text:this.icsText}).height(90).maxLength(120000)
         .onChange((s:string) => { this.icsText = s; this.icsDraft = []; })
@@ -421,6 +605,7 @@ struct Index {
     Button(this.csvOpen ? '收起 CSV 导入' : '导入桌面待办 CSV').backgroundColor('#5D7667')
       .onClick(() => { this.csvOpen = !this.csvOpen; })
     if (this.csvOpen) {
+      Button('选择 .csv 文件').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
       Text('粘贴桌面版导出的标准 CSV。先预览，再确认导入。').fontColor('#375749').fontSize(13)
       TextArea({placeholder:'粘贴 CSV',text:this.csv}).height(100).maxLength(120000)
         .onChange((s:string) => { this.csv = s; this.csvPreview = []; })
@@ -459,6 +644,7 @@ struct Index {
       TextInput({placeholder:'搜索标题或正文',text:this.query}).onChange((s: string) => { this.query = s; })
     }
     if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
+    if (this.tab === 3) { this.knowledgeImport() }
     this.editor()
     if (this.tab === 1) { this.csvImport() }
     if (this.tab === 2) { this.icsImport() }
@@ -544,6 +730,7 @@ struct Index {
             this.nav(5)
             this.nav(6)
             this.nav(7) }.width('100%')
+          Row({space:6}) { this.nav(8) }.width('100%')
           if (this.tab !== 0) {
             Text(this.labels[this.tab]).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.ink)
           }
@@ -555,7 +742,8 @@ struct Index {
         else if (this.tab <= 4) { this.records() }
         else if (this.tab === 5) { this.focus() }
         else if (this.tab === 6) { this.planning() }
-        else { this.rewards() }
+        else if (this.tab === 7) { this.rewards() }
+        else { this.canvasPane() }
       }.width('100%').constraintSize({maxWidth:690}).alignItems(HorizontalAlign.Start).padding(18)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor('#F1F6EF')
   }

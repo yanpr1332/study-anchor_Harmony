@@ -1,0 +1,49 @@
+import { common } from '@kit.AbilityKit';
+import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+
+export class SelectedText {
+  name: string = '';
+  suffix: string = '';
+  text: string = '';
+}
+
+export async function selectText(context: common.UIAbilityContext, suffixes: string[]): Promise<SelectedText | null> {
+  const options = new picker.DocumentSelectOptions();
+  options.maxSelectNumber = 1;
+  options.fileSuffixFilters = suffixes;
+  const uris = await new picker.DocumentViewPicker(context).select(options);
+  if (uris.length === 0) return null;
+  if (uris.length !== 1) throw Error('每次只能导入一个文件。');
+  const uri = uris[0];
+  const name = new fileUri.FileUri(uri).name;
+  const lower = name.toLowerCase();
+  const suffix = suffixes.find((ending: string): boolean => lower.endsWith(ending));
+  if (!suffix || name.length > 200) throw Error('不支持此文件类型或文件名。');
+  const file = await fileIo.open(uri,fileIo.OpenMode.READ_ONLY);
+  try {
+    const info = await fileIo.stat(file.fd);
+    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 1 || info.size > 524288) {
+      throw Error('请选择不超过 512 KiB 的非空文本文件。');
+    }
+    const body = new Uint8Array(info.size);
+    let offset: number = 0;
+    while (offset < info.size) {
+      const chunk = new ArrayBuffer(Math.min(16384,info.size-offset));
+      const n = await fileIo.read(file.fd,chunk);
+      if (n <= 0 || n > chunk.byteLength) throw Error('文件已变化，请重新选择。');
+      body.set(new Uint8Array(chunk,0,n),offset);
+      offset += n;
+    }
+    if (await fileIo.read(file.fd,new ArrayBuffer(1)) !== 0) throw Error('文件已变化，请重新选择。');
+    const text = util.TextDecoder.create('utf-8',{fatal:true}).decodeToString(body).replace(/^\uFEFF/,'');
+    if (!text.trim() || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(text)) throw Error('文件不是有效的 UTF-8 文本。');
+    const picked = new SelectedText();
+    picked.name = name;
+    picked.suffix = suffix;
+    picked.text = text;
+    return picked;
+  } finally {
+    await fileIo.close(file);
+  }
+}

@@ -14,6 +14,8 @@ export class Item {
   eventDuration: number = 0;
   eventLocation: string = '';
   eventUid: string = '';
+  sourceFile: string = '';
+  canvasKey: string = '';
   priority: string = 'normal';
   status: string = 'todo';
 }
