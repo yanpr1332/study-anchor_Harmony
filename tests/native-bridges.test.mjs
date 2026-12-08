@@ -37,9 +37,9 @@ async function canvas(responses) {
       config=settings;
       return {close(){closed++;},async get(url){
         calls.push(url);
-        const [status,data]=responses.shift();
+        const [status,data,headers]=responses.shift();
         const text=JSON.stringify(data);
-        return {statusCode:status,body:new TextEncoder().encode(text).buffer,toString:()=>text};
+        return {statusCode:status,headers,body:new TextEncoder().encode(text).buffer,toString:()=>text};
       }};
     }}}
   });
@@ -142,4 +142,47 @@ test('rejects unsupported, malformed, empty or oversized subtitles without retur
   assert.throws(()=>knowledgeTranscript('WEBVTT\n\nNOTE no cues','.vtt'),/没有带有效时间码/);
   const large=[1,2,3].map(i=>i+'\n00:00:00,000 --> 00:00:01,000\n'+'A'.repeat(14000)).join('\n\n');
   assert.throws(()=>knowledgeTranscript(large,'.srt'),/未截断/);
+});
+
+test('follows opaque Canvas course and assignment pages, deduplicating repeated IDs',async()=>{
+  const host='https://oc.sjtu.edu.cn';
+  const course=host+'/api/v1/courses?page=opaque%2Bkey&per_page=100&enrollment_state=active';
+  const assignment=host+'/api/v1/courses/34/assignments.json?page=cursor%2Ftail&per_page=100';
+  const c=await canvas([[200,{id:8}],
+    [200,[{id:32,name:'一'}],{lInK:['<'+course+'>; rel="next"']}],
+    [200,[{id:32,name:'重复'},{id:34,name:'二'}]],
+    [200,[{id:4,name:'A',course_id:34}],{link:'<'+assignment+'>; rel="next", <'+host+'/api/v1/courses/34/assignments?page=1>; rel="current"'}],
+    [200,[{id:4,name:'重复'},{id:5,name:'B',course_id:34}]]]);
+  const s=new c.api.CanvasReadSession('synthetic-only');
+  assert.equal((await s.courses()).map(x=>x.id).join(','),'32,34');
+  assert.equal((await s.assignments(34)).map(x=>x.sourceKey).join(','),'8:34:4,8:34:5');
+  assert.equal(c.calls[2],course);
+  assert.equal(c.calls[4],assignment);
+});
+
+test('blocks off-origin, wrong-endpoint, malformed and duplicate next links without requesting them',async()=>{
+  const valid='https://oc.sjtu.edu.cn/api/v1/courses?page=2';
+  for (const link of [
+    '<https://example.test/api/v1/courses?page=2>; rel="next"',
+    '<https://oc.sjtu.edu.cn/api/v1/users/self/profile?page=2>; rel="next"',
+    '<'+valid+'&%61ccess_token=redacted>; rel="next"',
+    '<'+valid+'>; rel="next", <'+valid+'>; rel="next"',
+    '<'+valid+'>; rel="next", malformed'
+  ]) {
+    const c=await canvas([[200,{id:8}],[200,[],{Link:link}]]);
+    const s=new c.api.CanvasReadSession('synthetic-only');
+    await assert.rejects(s.courses(),/读取不完整/);
+    assert.equal(c.calls.length,2);
+    await assert.rejects(s.assignments(32),/请先/);
+  }
+});
+test('stops a cycle or 8-page overflow without returning the partial collection',async()=>{
+  const endpoint='https://oc.sjtu.edu.cn/api/v1/courses';
+  const link=url=>({link:'<'+url+'>; rel="next"'});
+  const cycle=await canvas([[200,{id:8}],[200,[],link(endpoint+'?enrollment_state=active&per_page=100')]]);
+  await assert.rejects(new cycle.api.CanvasReadSession('synthetic-only').courses(),/循环/);
+  assert.equal(cycle.calls.length,2);
+  const limited=await canvas([[200,{id:8}],...Array.from({length:8},(_,i)=>[200,[],link(endpoint+'?page='+(i+2))])]);
+  await assert.rejects(new limited.api.CanvasReadSession('synthetic-only').courses(),/8 页.*不完整/);
+  assert.equal(limited.calls.length,9);
 });

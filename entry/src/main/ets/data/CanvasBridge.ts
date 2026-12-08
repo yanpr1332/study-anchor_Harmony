@@ -3,6 +3,57 @@ import { parseCanvasCourseId,parseCanvasPersonalTokenInput } from '../vendor/des
 
 export const CANVAS_ORIGIN = 'https://oc.sjtu.edu.cn';
 
+
+const MAX_PAGES = 8;
+
+function pageError(): Error {
+  return Error('Canvas 分页链接不安全或无法识别；读取不完整，未导入。');
+}
+
+// Canvas returns absolute opaque navigation URLs. Treat the query as opaque
+// after checking its keys; never copy a new host, path, or identity into GET.
+function nextPage(headers: rcp.ResponseHeaders | undefined, endpoint: string): string {
+  if (!headers) return '';
+  const fields: string[] = [];
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== 'link') continue;
+    const value = headers[key];
+    if (typeof value === 'string') fields.push(value);
+    else if (Array.isArray(value)) fields.push(...value);
+  }
+  if (!fields.length) return '';
+  let remaining = fields.join(',').trim();
+  if (!remaining || remaining.length > 16384 || /[\r\n]/.test(remaining)) throw pageError();
+  let next = '';
+  while (remaining) {
+    const part = /^<([^<>]+)>[ \t]*;[ \t]*rel[ \t]*=[ \t]*(?:"([a-z ]+)"|([a-z]+))[ \t]*(,|$)/i.exec(remaining);
+    if (!part) throw pageError();
+    remaining = remaining.slice(part[0].length).trim();
+    if (part[4] && !remaining) throw pageError();
+    if (!(part[2] || part[3]).toLowerCase().split(/ +/).includes('next')) continue;
+    if (next) throw pageError();
+    const link = part[1];
+    const queryStart = link.indexOf('?');
+    if (queryStart < 0 || link.length > 4096 ||
+        !/^[A-Za-z0-9._~!export class CourseChoice'()*+,;=:@/?\[\]%-]+$/.test(link)) throw pageError();
+    const target = link.slice(0,queryStart);
+    if (target !== CANVAS_ORIGIN + endpoint && target !== CANVAS_ORIGIN + endpoint + '.json') throw pageError();
+    const query = link.slice(queryStart+1);
+    if (!query || /%(?![0-9a-f]{2})/i.test(query)) throw pageError();
+    for (const field of query.split(/[&;]/)) {
+      const key = decodeURIComponent(field.split('=',1)[0]);
+      if (!/^[A-Za-z0-9_[\]-]+$/.test(key) || /^(?:access_token|as_user_id|oauth_token|authorization)$/i.test(key)) throw pageError();
+    }
+    next = link.slice(CANVAS_ORIGIN.length);
+  }
+  return next;
+}
+
+class CanvasReply {
+  data: unknown = null;
+  next: string = '';
+}
+
 export class CourseChoice {
   id: number = 0;
   name: string = '';
@@ -30,10 +81,8 @@ export class CanvasReadSession {
 
   close(): void { this.session.close(); }
 
-  private async json(path:string): Promise<unknown> {
-    if (!/^\/api\/v1\/(?:users\/self\/profile|courses\?enrollment_state=active&per_page=100|courses\/[1-9][0-9]*\/assignments\?per_page=100)$/.test(path)) {
-      throw Error('未允许的 Canvas 读取路径。');
-    }
+  private async json(path: string, endpoint: string = ''): Promise<CanvasReply> {
+    // Only constants and validated nextPage() return values reach this method.
     let response: rcp.Response;
     try { response = await this.session.get(CANVAS_ORIGIN + path); }
     catch { throw Error('无法安全连接交大 Canvas，请检查网络后重试。'); }
@@ -44,15 +93,35 @@ export class CanvasReadSession {
     }
     const text = response.toString();
     if (!text) throw Error('Canvas 未返回可读 JSON。');
-    try { return JSON.parse(text); } catch { throw Error('Canvas 返回的不是课程接口 JSON。'); }
+    const reply = new CanvasReply();
+    try { reply.data = JSON.parse(text); } catch { throw Error('Canvas 返回的不是课程接口 JSON。'); }
+    if (endpoint) reply.next = nextPage(response.headers,endpoint);
+    return reply;
+  }
+
+  private async collect(endpoint: string, initialQuery: string): Promise<unknown[]> {
+    let path = endpoint + initialQuery;
+    const seen = new Set<string>();
+    const rows: unknown[] = [];
+    for (let i = 0; i < MAX_PAGES; i++) {
+      if (seen.has(path)) throw Error('Canvas 分页发生循环；读取不完整，未导入。');
+      seen.add(path);
+      const page = await this.json(path,endpoint);
+      if (!Array.isArray(page.data) || page.data.length > 100) throw Error('Canvas 返回无效列表；未导入。');
+      for (const value of page.data) rows.push(value);
+      if (!page.next) return rows;
+      path = page.next;
+    }
+    throw Error('Canvas 已达 8 页读取上限，结果不完整，未导入。');
   }
 
   async courses(): Promise<CourseChoice[]> {
-    const profile = await this.json('/api/v1/users/self/profile');
+    this.offered = [];
+    this.accountId = 0;
+    const profile = (await this.json('/api/v1/users/self/profile')).data;
     if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) throw Error('无法确认 Canvas 账号。');
     this.accountId = parseCanvasCourseId((profile as Record<string,unknown>).id);
-    const rows = await this.json('/api/v1/courses?enrollment_state=active&per_page=100');
-    if (!Array.isArray(rows) || rows.length > 100) throw Error('Canvas 返回无效课程列表。');
+    const rows = await this.collect('/api/v1/courses','?enrollment_state=active&per_page=100');
     const out: CourseChoice[] = [];
     for (const value of rows) {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
@@ -70,8 +139,7 @@ export class CanvasReadSession {
   async assignments(courseId:number): Promise<CanvasPreview[]> {
     const id = parseCanvasCourseId(courseId);
     if (this.accountId < 1 || !this.offered.includes(id)) throw Error('请先从本人课程列表选择一门课。');
-    const rows = await this.json('/api/v1/courses/' + id.toString() + '/assignments?per_page=100');
-    if (!Array.isArray(rows) || rows.length > 100) throw Error('Canvas 返回无效作业列表。');
+    const rows = await this.collect('/api/v1/courses/' + id.toString() + '/assignments','?per_page=100');
     const out: CanvasPreview[] = [];
     for (const value of rows) {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;

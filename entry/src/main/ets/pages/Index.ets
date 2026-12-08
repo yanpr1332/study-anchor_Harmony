@@ -233,7 +233,7 @@ struct Index {
       this.canvasSession = new CanvasReadSession(token);
       this.courses = await this.canvasSession.courses();
       this.canvasConnected = true;
-      this.notice = '读取 ' + this.courses.length + ' 门课程；只读取第一页（最多 100 门）。';
+      this.notice = '读取 ' + this.courses.length + ' 门课程（当前有效课程）。';
     } catch (error) {
       this.resetCanvas();
       this.notice = error instanceof Error ? error.message : 'Canvas 连接失败。';
@@ -248,7 +248,7 @@ struct Index {
     this.courseName = course.name;
     try {
       this.canvasDraft = await session.assignments(course.id);
-      this.notice = '预览 ' + this.canvasDraft.length + ' 个作业（最多 100 个），尚未写入待办。';
+      this.notice = '预览 ' + this.canvasDraft.length + ' 个作业，尚未写入待办。';
     } catch (error) {
       this.resetCanvas();
       this.notice = error instanceof Error ? error.message : 'Canvas 读取失败。';
@@ -572,7 +572,7 @@ struct Index {
       })
       if (this.canvasDraft.length > 0) {
         Text(this.courseName).fontWeight(FontWeight.Bold).fontColor(this.ink)
-        ForEach(this.canvasDraft.slice(0,12),(a:CanvasPreview) => {
+        ForEach(this.canvasDraft,(a:CanvasPreview) => {
           Text(a.title + (a.dueAt ? ' · ' + a.dueAt : ' · 无截止')).fontSize(13).fontColor(this.ink)
         },(a:CanvasPreview): string => a.sourceKey)
         Button('确认导入 ' + this.canvasDraft.length + ' 项作业').backgroundColor(this.green).enabled(!this.busy)
