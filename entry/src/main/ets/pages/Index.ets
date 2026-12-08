@@ -1,8 +1,9 @@
+import { NoteShare, NoteShareSnapshot, NOTE_SHARE_MAX_BYTES, previewNoteShare, makeNoteShare, readNoteShare, sameSharedNote, mergeSharedNote } from '../data/NoteShare';
 import { FixedCourseInput, FixedCourseCandidate, previewFixedCourse, applyFixedCourse } from '../data/FixedCourse';
 import { isLatexFile, localLatexReading } from '../data/LatexKnowledge';
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
-import { saveBackupFile, saveTaskFile, saveCalendarFile } from '../data/BackupFile';
+import { saveBackupFile, saveTaskFile, saveCalendarFile, saveNoteShareFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan, previewLocalPlanUndo, undoLocalPlan } from '../data/LocalPlanner';
@@ -47,6 +48,8 @@ struct Index {
   @State prereqDraft: number[] = [];
   private checkedMinute: number = -1;
   @State knowledgeBatch: KnowledgeBatch | null = null;
+  @State noteExport: NoteShareSnapshot | null = null;
+  @State noteImport: NoteShare | null = null;
   @State openNote: number = 0;
   @State searched: boolean = false;
   @State knowledgeHits: EvidenceHit[] = [];
@@ -163,6 +166,8 @@ struct Index {
     if (this.tab === 8) this.resetCanvas();
     if (this.tab === 7) { this.rewardPending=null; this.rewardEditor=false; }
     this.knowledgeBatch = null;
+    this.noteExport = null;
+    this.noteImport = null;
     this.openNote = 0;
     this.backupDraft = null;
     this.backupSummary = '';
@@ -1089,6 +1094,8 @@ struct Index {
         Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
       }
       if (this.tab===3 && item.detail.trim()) {
+        Button('预览导出此笔记').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.openNoteExport(item.id); })
         Button('按开头摘录制卡').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
           .onClick(() => { this.draftEvidenceCard(firstKnowledgeEvidence(item),true); })
       }
@@ -1218,6 +1225,82 @@ struct Index {
   moveDay(delta: number): void {
     this.clearForm();
     this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
+  }
+
+  openNoteExport(id:number): void {
+    if (this.busy || this.tab!==3) return;
+    try {
+      this.noteImport=null;
+      this.knowledgeBatch=null;
+      this.noteExport=previewNoteShare(this.data,id);
+      this.notice='滚动查看知识页上方的单篇导出预览。';
+    } catch (error) { this.notice=error instanceof Error?error.message:'无法预览笔记。'; }
+  }
+
+  async saveNoteExport(): Promise<void> {
+    const preview=this.noteExport;
+    if (this.busy || this.tab!==3 || !preview) return;
+    this.busy=true;
+    try {
+      const text=makeNoteShare(this.data,preview,true);
+      const name=await saveNoteShareFile(this.getUIContext().getHostContext() as common.UIAbilityContext,text);
+      if (name) { this.noteExport=null; this.notice='已保存单篇知识包：'+name+'。未分享给任何人。'; }
+    } catch (error) {
+      this.noteExport=null;
+      this.notice=error instanceof Error?error.message:'未保存知识包。';
+    } finally { this.busy=false; }
+  }
+
+  async pickNoteShare(): Promise<void> {
+    if (this.busy||this.tab!==3) return;
+    this.busy=true;
+    this.noteExport=null;
+    this.noteImport=null;
+    this.knowledgeBatch=null;
+    try {
+      const file=await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,['.json'],NOTE_SHARE_MAX_BYTES);
+      if (!file) return;
+      this.noteImport=readNoteShare(file.text);
+      this.notice=sameSharedNote(this.data,this.noteImport)?'已存在相同标题和正文。':'请先检查这份资料；确认才保存。';
+    } catch (error) { this.notice=error instanceof Error?error.message:'未读取知识包。'; }
+    finally { this.busy=false; }
+  }
+
+  async saveNoteImport(): Promise<void> {
+    const draft=this.noteImport;
+    if (this.busy||this.tab!==3||!draft) return;
+    try {
+      const next=mergeSharedNote(this.data,draft,dayKey(new Date()),true);
+      if (await this.save(next,'已保存一篇笔记，原有资料不变。')) this.noteImport=null;
+    } catch (error) { this.notice=error instanceof Error?error.message:'未导入知识包。'; }
+  }
+
+  @Builder noteSharePane() {
+    Button('导入单篇知识包 JSON').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+      .onClick(()=>{this.pickNoteShare();})
+    if (this.noteExport!==null) {
+      Text('单篇导出 · 只含以下标题和正文').fontWeight(FontWeight.Bold).fontColor(this.ink)
+      Text('文件未加密。正文若含私人信息或链接也会原样保存，不会自动发送。').fontSize(13).fontColor('#375749')
+      Text(this.noteExport.title).fontSize(14).fontColor(this.ink)
+      Text(this.noteExport.body).fontSize(13).fontColor(this.ink).copyOption(CopyOptions.LocalDevice)
+      Row({space:6}) {
+        Button('确认另存为 JSON').backgroundColor(this.green).enabled(!this.busy).onClick(()=>{this.saveNoteExport();})
+        Button('取消预览').backgroundColor('#5D7667').enabled(!this.busy).onClick(()=>{this.noteExport=null;})
+      }
+    }
+    if (this.noteImport!==null) {
+      Text('单篇导入预览 · 不覆盖旧笔记').fontWeight(FontWeight.Bold).fontColor(this.ink)
+      Text(this.noteImport.title).fontSize(14).fontColor(this.ink)
+      Text(this.noteImport.body).fontSize(13).fontColor(this.ink)
+      if (sameSharedNote(this.data,this.noteImport)) {
+        Text('标题和正文已存在，不再保存。').fontSize(13).fontColor('#375749')
+      }
+      Row({space:6}) {
+        Button('确认导入单篇').backgroundColor(this.green)
+          .enabled(!this.busy && !sameSharedNote(this.data,this.noteImport)).onClick(()=>{this.saveNoteImport();})
+        Button('取消预览').backgroundColor('#5D7667').enabled(!this.busy).onClick(()=>{this.noteImport=null;})
+      }
+    }
   }
 
   @Builder knowledgeImport() {
@@ -1589,7 +1672,7 @@ struct Index {
           .onClick(() => { this.reviewUpcoming=true; this.reviewTarget=0; this.reveal=0; this.repairCardId=0; this.repairHistoryId=0; })
       }.width('100%')
     }
-    if (this.tab === 3) { this.knowledgeImport() }
+    if (this.tab === 3) { this.knowledgeImport(); this.noteSharePane() }
     this.editor()
     if (this.tab === 1) { this.deadlinePane(300) }
     if (this.tab === 1) { this.csvImport() }
