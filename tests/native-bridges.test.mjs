@@ -635,3 +635,56 @@ test('paused and cancelled tasks are excluded from deadline notices and rule pla
   assert.equal(deadline.pendingDeadlines(rows,now,'2026-12-08').map(r=>r.id).join(','),'2,3');
   assert.equal(planner.eligibleLocalPlan(data).map(r=>r.id).join(','),'2,3');
 });
+
+test('focus resumes after JSON reload and posts a linked completion only once',async()=>{
+  const f=await harness('data/FocusBridge.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  const task=m.newItem(w,'Synthetic pending task','','');
+  w.tasks.push(task);
+  const now=Date.UTC(2026,11,8,10);
+  f.armFocus(w,1,task.id,now);
+  const next=JSON.parse(JSON.stringify(w));
+  assert.equal(f.settleFocus(next,now+59999,false),null);
+  const entry=f.settleFocus(next,now+78000,false);
+  assert.equal(entry.focusTaskId,task.id);
+  assert.equal(entry.focusOutcome,'completed');
+  assert.equal(entry.focusStartedAt,now);
+  assert.equal(entry.focusEndedAt,now+60000);
+  assert.equal(entry.focusElapsedSeconds,60);
+  assert.equal(next.points,1);
+  assert.equal(next.tasks[0].done,false);
+  assert.equal(f.settleFocus(next,now+90000,false),null);
+  assert.equal(next.sessions.length,1);
+  assert.equal(next.points,1);
+});
+
+test('focus early exit has bounded elapsed time and no reward; legacy sessions remain readable',async()=>{
+  const f=await harness('data/FocusBridge.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  w.points=3;
+  const task=m.newItem(w,'Not eligible','','');
+  task.status='deferred';
+  w.tasks.push(task);
+  const now=Date.UTC(2026,11,8,10);
+  assert.throws(()=>f.armFocus(w,1,task.id,now),/待办/);
+  f.armFocus(w,1,0,now);
+  assert.throws(()=>f.armFocus(w,1,0,now));
+  assert.equal(f.settleFocus(w,now+12345,true).focusElapsedSeconds,12);
+  assert.equal(w.sessions[0].focusOutcome,'manual');
+  assert.equal(w.points,3);
+  assert.equal(f.focusTaskTitle(w.tasks,326),'待办已移除');
+  const old=m.newItem(w,'专注 1 分钟','','2026-12-07');
+  w.sessions.push(old);
+  assert.match(f.focusHistoryLine(old),/旧记录/);
+  w.focusEnd=now+60000;w.focusMinutes=1;
+  const recovered=f.settleFocus(w,now+60500,false);
+  assert.equal(recovered.focusStartedAt,undefined);
+  assert.equal(recovered.done,true);
+  assert.equal(w.points,4);
+  assert.ok(w.sessions.some(s=>s.id===old.id));
+  f.armFocus(w,1,0,now+120000);
+  assert.equal(f.settleFocus(w,now+119999,true).focusElapsedSeconds,0);
+  assert.equal(w.points,4);
+});

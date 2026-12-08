@@ -13,6 +13,7 @@ import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
+import { armFocus, settleFocus, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
 @Entry
@@ -68,6 +69,7 @@ struct Index {
   private planEnds: number[] = [720,1080,1260];
   private planLabels: string[] = ['09:00–12:00','14:00–18:00','18:00–21:00'];
   @State selectedMinutes: number = 25;
+  @State focusSelection: number = 0;
   @State seconds: number = 0;
   private readonly store: LocalStore = new LocalStore();
   private interval: number = -1;
@@ -615,12 +617,24 @@ struct Index {
     }
   }
 
+  focusChoices(): SelectOption[] {
+    const options: SelectOption[] = [{value:'不关联待办'}];
+    this.data.tasks.filter((task: Item): boolean => taskIsActive(task)).forEach((task: Item) => {
+      options.push({value:task.title});
+    });
+    return options;
+  }
+
   async startFocus(): Promise<void> {
-    if (this.data.focusEnd > 0) return;
+    if (this.busy || this.data.focusEnd > 0) return;
     const next = cloneWorkspace(this.data);
-    next.focusMinutes = this.selectedMinutes;
-    next.focusEnd = Date.now() + next.focusMinutes * 60000;
-    if (await this.save(next,'专注已开始')) this.tick();
+    try {
+      armFocus(next,this.selectedMinutes,this.focusSelection,Date.now());
+      if (await this.save(next,'专注已开始')) this.tick();
+    } catch (error) {
+      this.focusSelection = 0;
+      this.notice = error instanceof Error ? error.message : '未开始专注。';
+    }
   }
 
   refreshDeadlines(now: number): void {
@@ -632,22 +646,17 @@ struct Index {
     if (!this.ready) return;
     const now = Date.now();
     if (this.checkedMinute !== Math.floor(now/60000)) this.refreshDeadlines(now);
-    this.seconds = Math.max(0,Math.ceil((this.data.focusEnd - Date.now()) / 1000));
-    if (!this.busy && this.data.focusEnd > 0 && this.seconds === 0) this.finishFocus(true);
+    this.seconds = Math.max(0,Math.ceil((this.data.focusEnd - now) / 1000));
+    if (!this.busy && this.data.focusEnd > 0 && this.seconds === 0) this.finishFocus(false);
   }
 
-  async finishFocus(completed: boolean): Promise<void> {
-    if (this.data.focusEnd === 0) return;
+  async finishFocus(requestedStop: boolean): Promise<void> {
+    if (this.busy || this.data.focusEnd === 0) return;
     const next = cloneWorkspace(this.data);
-    if (completed) {
-      const finishDate = dayKey(new Date(next.focusEnd));
-      next.points += next.focusMinutes;
-      next.sessions.unshift(newItem(next,'专注 ' + next.focusMinutes + ' 分钟','',finishDate));
-      if (next.sessions.length > 200) next.sessions.pop();
-    }
-    next.focusEnd = 0;
-    next.focusMinutes = 0;
-    if (await this.save(next,completed ? '专注结束，已记入历史和积分。' : '已取消，不计入积分。')) this.seconds = 0;
+    const entry = settleFocus(next,Date.now(),requestedStop);
+    if (!entry) return;
+    const message = entry.done ? '专注完成，已记入历史和积分。' : '提前结束，已记入历史，不计积分。';
+    if (await this.save(next,message)) this.seconds = 0;
   }
 
   async redeem(cost: number, name: string): Promise<void> {
@@ -1126,13 +1135,25 @@ struct Index {
             .onClick(() => { this.selectedMinutes = m; })
         }, (m: number): string => m.toString())
       }.width('100%')
+      Select(this.focusChoices()).value(focusTaskTitle(this.data.tasks,this.focusSelection)).width('100%')
+        .enabled(!this.busy).onSelect((index: number) => {
+          const tasks = this.data.tasks.filter((task: Item): boolean => taskIsActive(task));
+          this.focusSelection = index > 0 && index <= tasks.length ? tasks[index-1].id : 0;
+        })
       Button('开始专注').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.startFocus(); })
     } else {
-      Button('取消本次').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.finishFocus(false); })
+      Text(focusTaskTitle(this.data.tasks,this.data.focusTaskId)).fontColor(this.ink)
+      Button('提前结束').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.finishFocus(true); })
     }
-    Text('仅计时，不限制其他应用。完成后按分钟记积分。').fontColor('#375749')
+    Text('仅计时，不限制其他应用，不改变待办状态。').fontSize(13).fontColor('#375749')
+    Text('专注历史 · 积分 ' + this.data.points).fontWeight(FontWeight.Bold).fontColor(this.ink)
     ForEach(this.data.sessions, (r: Item) => {
-      Text(r.date + ' · ' + r.title).fontColor(this.ink)
+      Column({space:3}) {
+        Text(focusHistoryLine(r)).fontColor(this.ink)
+        if (r.focusTaskId) {
+          Text(focusTaskTitle(this.data.tasks,r.focusTaskId)).fontSize(13).fontColor('#375749')
+        }
+      }.alignItems(HorizontalAlign.Start)
     }, (r: Item): string => r.id.toString())
   }
 

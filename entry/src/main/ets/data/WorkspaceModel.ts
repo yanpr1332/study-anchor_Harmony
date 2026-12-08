@@ -16,6 +16,11 @@ export class Item {
   sourceWeb: string = '';
   planTaskId: number = 0;
   canvasKey: string = '';
+  focusElapsedSeconds?: number;
+  focusStartedAt?: number;
+  focusEndedAt?: number;
+  focusOutcome?: string;
+  focusTaskId?: number;
   priority: string = 'normal';
   status: string = 'todo';
 }
@@ -31,6 +36,8 @@ export class Workspace {
   rewards: Item[] = [];
   focusEnd: number = 0;
   focusMinutes: number = 0;
+  focusStartedAt?: number;
+  focusTaskId?: number;
   points: number = 0;
 }
 
