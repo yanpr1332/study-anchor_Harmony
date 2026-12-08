@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 const base = new URL('../entry/src/main/ets/', import.meta.url);
 async function harness(path, mocks) {
   const defaults = {
-    '@kit.ArkTS': { util:{TextEncoder:class{encodeInto(s){return new TextEncoder().encode(s);}}} },
+    '@kit.ArkTS': { util:{TextEncoder:class{encodeInto(s){return s ? new TextEncoder().encode(s) : undefined;}}} },
     '@kit.CryptoArchitectureKit': { cryptoFramework:{createMd(algorithm){
       assert.equal(algorithm,'SHA256');
       const h=createHash('sha256');

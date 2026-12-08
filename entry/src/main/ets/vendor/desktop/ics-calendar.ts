@@ -497,13 +497,16 @@ export function exportICS(events:ReadonlyArray<FixedEvent>,includeDetails=false)
   }
   lines.push("END:VCALENDAR");
   const folded:string[]=[];
+  // Harmony's encoder can return no buffer for empty input. Count the
+  // bytes of the complete nonempty code points, including the fold prefix.
+  const encoder=new util.TextEncoder();
   for(const line of lines){
-    let current="";
+    let current="", width=0;
     for(const char of line){
-      const bytes=new util.TextEncoder().encodeInto(char).byteLength;
-      if(new util.TextEncoder().encodeInto(current).byteLength+bytes>75){
-        folded.push(current);current=" "+char;
-      }else current+=char;
+      const bytes=encoder.encodeInto(char).byteLength;
+      if(width+bytes>75){
+        folded.push(current);current=" "+char;width=1+bytes;
+      }else{current+=char;width+=bytes;}
     }
     folded.push(current);
   }
