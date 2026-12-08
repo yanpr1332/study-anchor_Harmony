@@ -98,3 +98,7 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 ## 0.15.0 桌面日历 ICS 双向交换
 
 日历页可保存 `StudyAnchor-Calendar.ics`，复用桌面的 ICS 序列化、UTF-8 折行及跨日边界处理。输出本机日期、时段、标题、地点和备注，文件未加密。采用本地浮动时间（跨时区打开仍按相同钟点），只导出当前已保存项目，不重建重复规则，不含原始 UID、账号、提醒或协作者。由 [鸿蒙 SHA-256](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/crypto-generate-message-digest/) 生成稳定的未变更快照 UID，不当作同步或覆盖标识。编辑后的记录是新快照。系统文件入口可直接预览，不经粘贴框；无记录、超过 250 项或 512 KiB、无法准确读回时不导出部分结果。
+
+## 0.16.0 Canvas 课程模块知识导入
+
+原课程作业和直接页面选取入口保留。新增按所选课浏览可见模块，从一个模块里选择已发布、当前可读取的页面；用该课 Pages 目录校验后，以数字页面 ID 取纯文本并呈现来源，确认才写入。模块与项目按 [Canvas Modules API](https://developerdocs.instructure.com/services/canvas/resources/modules) 检查发布、解锁时段及可用的顺序状态，顺序模块无法确信已解锁则跳过；读取正文前再核对模块和项目。不会跟随模块条目的跳转、下载外部链接或附件、打开测验、改变课程进度，也不写学校数据。未使用真实账号验收。

@@ -41,6 +41,9 @@ struct Index {
   @State courses: CourseChoice[] = [];
   @State canvasDraft: CanvasPreview[] = [];
   @State canvasPages: CanvasPageChoice[] = [];
+  @State canvasModules: CanvasModuleChoice[] = [];
+  @State canvasModulePages: CanvasModulePageChoice[] = [];
+  @State canvasModuleId: number = 0;
   @State canvasKnowledge: CanvasKnowledge | null = null;
   @State canvasCourseId: number = 0;
   @State canvasConnected: boolean = false;
@@ -265,6 +268,9 @@ struct Index {
     this.courses = [];
     this.canvasDraft = [];
     this.canvasPages = [];
+    this.canvasModules = [];
+    this.canvasModulePages = [];
+    this.canvasModuleId = 0;
     this.canvasKnowledge = null;
     this.canvasCourseId = 0;
     this.courseName = '';
@@ -295,6 +301,9 @@ struct Index {
     this.courseName = course.name;
     this.canvasCourseId = course.id;
     this.canvasPages = [];
+    this.canvasModules = [];
+    this.canvasModulePages = [];
+    this.canvasModuleId = 0;
     this.canvasKnowledge = null;
     try {
       this.canvasDraft = await session.assignments(course.id);
@@ -312,12 +321,60 @@ struct Index {
     this.canvasCourseId = course.id;
     this.courseName = course.name;
     this.canvasPages = [];
+    this.canvasModules = [];
+    this.canvasModulePages = [];
+    this.canvasModuleId = 0;
     this.canvasKnowledge = null;
     this.canvasDraft = [];
     try {
       this.canvasPages = await session.pages(this.canvasCourseId);
       this.notice = '读取 ' + this.canvasPages.length + ' 个已发布页面。请选择一页查看正文。';
     } catch (error) { this.notice = error instanceof Error ? error.message : '读取失败。'; }
+    finally { this.busy = false; }
+  }
+
+  async listCanvasModules(course: CourseChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy) return;
+    this.busy = true;
+    this.canvasCourseId = course.id;
+    this.courseName = course.name;
+    this.canvasDraft = [];
+    this.canvasPages = [];
+    this.canvasKnowledge = null;
+    this.canvasModules = [];
+    this.canvasModulePages = [];
+    this.canvasModuleId = 0;
+    try {
+      this.canvasModules = await session.modules(course.id);
+      this.notice = '读取 ' + this.canvasModules.length + ' 个当前可读模块。请选择一个查看已发布页面。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '无法读取课程模块。'; }
+    finally { this.busy = false; }
+  }
+
+  async listCanvasModulePages(module: CanvasModuleChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy || this.canvasCourseId < 1) return;
+    this.busy = true;
+    this.canvasModuleId = module.id;
+    this.canvasModulePages = [];
+    this.canvasKnowledge = null;
+    try {
+      this.canvasModulePages = await session.modulePages(this.canvasCourseId,module.id);
+      this.notice = '模块「' + module.name + '」有 ' + this.canvasModulePages.length + ' 个可读页面。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '无法核对模块页面。'; }
+    finally { this.busy = false; }
+  }
+
+  async previewCanvasModulePage(page: CanvasModulePageChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy || this.canvasCourseId < 1 || this.canvasModuleId < 1) return;
+    this.busy = true;
+    this.canvasKnowledge = null;
+    try {
+      this.canvasKnowledge = await session.readModulePage(this.canvasCourseId,this.canvasModuleId,page.itemId);
+      this.notice = '只预览纯文本；确认后才保存到本机知识。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '模块页面未读取，未导入。'; }
     finally { this.busy = false; }
   }
 
@@ -684,7 +741,7 @@ struct Index {
 
   @Builder canvasPane() {
     Text('交大 Canvas · 只读').fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.ink)
-    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；不提交作业、不更改学校数据。')
+    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；可读作业、页面和课程模块；不提交作业、不更改学校数据。')
       .fontSize(13).fontColor('#375749')
     if (!this.canvasConnected) {
       TextInput({placeholder:'在本机输入 Canvas Token',text:this.canvasToken}).type(InputType.Password).maxLength(4096)
@@ -716,6 +773,17 @@ struct Index {
         Button(page.title).width('100%').backgroundColor('#5D7667').enabled(!this.busy)
           .onClick(() => { this.previewCanvasPage(page); })
       },(page:CanvasPageChoice):string => page.id.toString())
+      if (this.canvasModules.length > 0) {
+        Text(this.courseName + ' · 课程模块').fontWeight(FontWeight.Bold).fontColor(this.ink)
+        ForEach(this.canvasModules,(m: CanvasModuleChoice) => {
+          Button(m.name).width('100%').backgroundColor(this.canvasModuleId === m.id ? this.green : '#5D7667')
+            .enabled(!this.busy).onClick(() => { this.listCanvasModulePages(m); })
+        },(m: CanvasModuleChoice): string => m.id.toString())
+      }
+      ForEach(this.canvasModulePages,(page: CanvasModulePageChoice) => {
+        Button('模块页面：' + page.title).width('100%').backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.previewCanvasModulePage(page); })
+      },(page: CanvasModulePageChoice): string => page.itemId.toString())
       Text('选择课程和要读取的内容').fontColor(this.ink)
       ForEach(this.courses,(c:CourseChoice) => {
         Column({space:6}) {
@@ -724,6 +792,8 @@ struct Index {
             Button('读取作业').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.selectCourse(c); })
             Button('读取已发布页面').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.listCanvasPages(c); })
           }
+          Button('查看课程模块').backgroundColor('#5D7667').enabled(!this.busy)
+            .onClick(() => { this.listCanvasModules(c); })
         }.alignItems(HorizontalAlign.Start).width('100%')
       },(c:CourseChoice):string => c.id.toString())
     }

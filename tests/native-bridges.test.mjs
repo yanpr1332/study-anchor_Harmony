@@ -525,3 +525,62 @@ test('calendar snapshot round trips desktop ICS fields with private UID removed 
   assert.throws(()=>api.makeCalendarFile(Array(251).fill(timed)),/250/);
   assert.throws(()=>api.makeCalendarFile([{...timed,title:'A\rDESCRIPTION:injected'}]),/不兼容/);
 });
+
+const moduleFixture={id:17,name:'合成周模块',state:'started',workflow_state:'active'};
+const modulePage={id:90,module_id:17,type:'Page',title:'第一章',page_url:'first-page',
+  url:'https://should-not-be-used.example/file',content_details:{locked_for_user:false}};
+const pageDirectory={page_id:51,url:'first-page',title:'第一章',published:true};
+const mockCourse=[200,[{id:32,name:'合成课程'}]];
+const mockProfile=[200,{id:8}];
+
+test('module pages use only selected module, intersect published pages, and keep numeric provenance',async()=>{
+  const link='<https://oc.sjtu.edu.cn/api/v1/courses/32/modules?page=2>; rel="next"';
+  const c=await canvas([mockProfile,mockCourse,[200,[{id:18,name:'未发布',published:false}],{Link:link}],
+    [200,[moduleFixture,{id:19,name:'未来',published:true,unlock_at:'2099-01-01T10:00:00Z'},
+      {id:20,name:'锁定',published:true,state:'locked'}]],[200,moduleFixture],
+    [200,[modulePage,{...modulePage,id:91,module_id:99},{...modulePage,id:92,course_id:99},
+      {...modulePage,id:93,published:false},{...modulePage,id:94,type:'File'},{...modulePage,id:95,content_details:{locked_for_user:true}},
+      {...modulePage,id:96,content_details:{unlock_at:'invalid'}}]],
+    [200,[pageDirectory,{...pageDirectory,page_id:99,course_id:22}]],
+    [200,moduleFixture],[200,[modulePage]],
+    [200,{...pageDirectory,body:'<p>合成正文</p><img src="https://unrelated.example/p.png"><script>bad()</script>'}]]);
+  const session=new c.api.CanvasReadSession('synthetic-only');
+  await session.courses();
+  await assert.rejects(session.modules(99),/本人课程/);
+  const modules=await session.modules(32);
+  assert.equal(modules.map(x=>x.id).join(','),'17');
+  await assert.rejects(session.modulePages(32,18),/可读模块/);
+  const pages=await session.modulePages(32,17);
+  assert.equal(pages.map(x=>x.itemId).join(','),'90');
+  assert.equal(pages[0].pageId,51);
+  await assert.rejects(session.readModulePage(32,17,91),/当前模块/);
+  pages[0].pageId=987;
+  const note=await session.readModulePage(32,17,90);
+  assert.equal(note.text,'合成正文');
+  assert.equal(note.source,'https://oc.sjtu.edu.cn/api/v1/courses/32/pages/page_id:51');
+  assert.ok(c.calls.every(url=>url.startsWith('https://oc.sjtu.edu.cn/') && !url.includes('should-not-be-used')));
+  assert.equal(c.calls.filter(url=>url.endsWith('/page_id:51')).length,1);
+});
+
+test('module read rejects a relocked or changed item and cannot be redirected to another module',async()=>{
+  const c=await canvas([mockProfile,mockCourse,[200,[moduleFixture]],[200,moduleFixture],
+    [200,[modulePage]],[200,[pageDirectory]], [200,moduleFixture],
+    [200,[{...modulePage,content_details:{lock_at:'2000-01-01T00:00:00Z'}}]],
+    [200,moduleFixture],[200,[],{link:'<https://oc.sjtu.edu.cn/api/v1/courses/32/modules/18/items?page=2>; rel=next'}]]);
+  const s=new c.api.CanvasReadSession('synthetic-only');
+  await s.courses(); await s.modules(32); await s.modulePages(32,17);
+  await assert.rejects(s.readModulePage(32,17,90),/已锁定/);
+  await assert.rejects(s.readModulePage(32,17,90),/分页/);
+  assert.ok(c.calls.every(url=>!url.includes('/modules/18/') && !url.includes('/page_id:')));
+});
+
+test('sequential modules require positive unlock evidence and re-check a module before loading items',async()=>{
+  const ordered={...moduleFixture,require_sequential_progress:true};
+  const c=await canvas([mockProfile,mockCourse,[200,[ordered]],[200,ordered],
+    [200,[{...modulePage,content_details:{}}]], [200,{...ordered,state:'locked'}]]);
+  const s=new c.api.CanvasReadSession('synthetic-only');
+  await s.courses(); await s.modules(32);
+  assert.equal((await s.modulePages(32,17)).length,0);
+  await assert.rejects(s.modulePages(32,17),/模块已锁定/);
+  assert.equal(c.calls.filter(url=>url.includes('/items')).length,1);
+});
