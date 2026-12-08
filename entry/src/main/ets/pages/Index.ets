@@ -19,7 +19,7 @@ import { RewardOffer } from '../data/WorkspaceModel';
 import { RewardQuote, availableRewards, saveRewardOffer, toggleRewardOffer, quoteReward, commitReward } from '../data/VirtualRewards';
 import { gradeReview, isCardDue, moveReview, reviewRevision } from '../data/ReviewSchedule';
 import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../data/TaskPrerequisites';
-import { armFocus, settleFocus, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
+import { armFocus, settleFocus, pauseFocus, resumeFocus, focusMinutesStep, focusRemainingSeconds, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
 @Entry
@@ -874,6 +874,20 @@ struct Index {
     }
   }
 
+  async toggleFocusPause(): Promise<void> {
+    if (this.busy || this.data.focusEnd === 0) return;
+    const next = cloneWorkspace(this.data);
+    const now = Date.now();
+    const paused = (next.focusPausedAt ?? 0) > 0;
+    try {
+      if (paused) resumeFocus(next,now);
+      else pauseFocus(next,now);
+      if (await this.save(next,paused ? '已继续专注。' : '已暂停，离开应用也不会消耗剩余时间。')) this.tick();
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '没有改变专注状态。';
+    }
+  }
+
   refreshDeadlines(now: number): void {
     this.reviewToday=dayKey(new Date(now));
     this.checkedMinute = Math.floor(now/60000);
@@ -884,15 +898,18 @@ struct Index {
     if (!this.ready) return;
     const now = Date.now();
     if (this.checkedMinute !== Math.floor(now/60000)) this.refreshDeadlines(now);
-    this.seconds = Math.max(0,Math.ceil((this.data.focusEnd - now) / 1000));
-    if (!this.busy && this.data.focusEnd > 0 && this.seconds === 0) this.finishFocus(false);
+    this.seconds = focusRemainingSeconds(this.data,now);
+    if (!this.busy && this.data.focusEnd > 0 && !this.data.focusPausedAt && this.seconds === 0) this.finishFocus(false);
   }
 
   async finishFocus(requestedStop: boolean): Promise<void> {
     if (this.busy || this.data.focusEnd === 0) return;
     const next = cloneWorkspace(this.data);
     const entry = settleFocus(next,Date.now(),requestedStop);
-    if (!entry) return;
+    if (!entry) {
+      if (requestedStop) this.notice = '未结束，请检查本机时间后重试。';
+      return;
+    }
     const message = entry.done ? '专注完成，已记入历史和积分。' : '提前结束，已记入历史，不计积分。';
     if (await this.save(next,message)) this.seconds = 0;
   }
@@ -1555,6 +1572,16 @@ struct Index {
             .onClick(() => { this.selectedMinutes = m; })
         }, (m: number): string => m.toString())
       }.width('100%')
+      Text('本次时长：' + this.selectedMinutes + ' 分钟').fontColor(this.ink).fontSize(14)
+      Row({space:6}) {
+        ForEach([-10,-1,1,10], (delta:number) => {
+          Button((delta > 0 ? '+' : '') + delta.toString()).layoutWeight(1)
+            .backgroundColor('#5D7667').enabled(!this.busy &&
+              focusMinutesStep(this.selectedMinutes,delta) !== this.selectedMinutes)
+            .accessibilityText((delta > 0 ? '增加 ' : '减少 ') + Math.abs(delta).toString() + ' 分钟')
+            .onClick(() => { this.selectedMinutes = focusMinutesStep(this.selectedMinutes,delta); })
+        },(delta:number):string => delta.toString())
+      }.width('100%')
       Select(this.focusChoices()).value(focusTaskTitle(this.data.tasks,this.focusSelection)).width('100%')
         .enabled(!this.busy).onSelect((index: number) => {
           const tasks = this.data.tasks.filter((task: Item): boolean => taskIsActive(task));
@@ -1563,7 +1590,12 @@ struct Index {
       Button('开始专注').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.startFocus(); })
     } else {
       Text(focusTaskTitle(this.data.tasks,this.data.focusTaskId)).fontColor(this.ink)
-      Button('提前结束').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.finishFocus(true); })
+      if (this.data.focusPausedAt) Text('已暂停 · 重开应用也会保留剩余时间').fontSize(13).fontColor('#375749')
+      Row({space:8}) {
+        Button(this.data.focusPausedAt ? '继续专注' : '暂停专注').backgroundColor(this.green)
+          .enabled(!this.busy).onClick(() => { this.toggleFocusPause(); })
+        Button('提前结束').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.finishFocus(true); })
+      }
     }
     Text('仅计时，不限制其他应用，不改变待办状态。').fontSize(13).fontColor('#375749')
     Text('专注历史 · 积分 ' + this.data.points).fontWeight(FontWeight.Bold).fontColor(this.ink)
