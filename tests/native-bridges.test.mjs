@@ -21,6 +21,8 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/knowledge-search-text') return load('vendor/desktop/knowledge-search-text.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
+      if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
+      if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
       if (name === './local-model') return load('vendor/desktop/local-model.ts');
@@ -441,4 +443,30 @@ test('uses real calendar busy windows and commits only complete plans without ch
  ws.events[0].eventDuration=75;
  assert.throws(()=>api.commitLocalPlan(ws,draft,[1],1080,1260,120,now),/重新预览/);
  assert.equal(api.previewLocalPlan(ws,[1],1080,1260,120,now).skipped.length,1);
+});
+
+test('exports the original desktop CSV schema with details, formula protection and no Canvas data',async()=>{
+  const mocks={ '@kit.ArkTS': { util: { TextEncoder: class { encodeInto(s){return new TextEncoder().encode(s);} } } } };
+  const api=await harness('data/TaskBridge.ts',mocks);
+  const rows=[{title:'=SUM(1,2)',detail:'首行,含"引号"\n第二行',date:'2026-12-08',dueMinute:5,
+    priority:'high',status:'deferred',done:false},
+    {title:"'独立任务",detail:'+示例',date:'',dueMinute:-1,status:'todo',done:true},
+    {title:'Synthetic Canvas only',detail:'private course',canvasKey:'account:course:assignment'}];
+  const result=api.makeTaskFile(rows);
+  assert.equal(result.count,2);
+  assert.equal(result.excluded,1);
+  assert.ok(result.csv.startsWith('\ufefftitle,description,due_date,due_time,priority,status\r\n'));
+  assert.ok(result.csv.includes('"\'=SUM(1,2)"'));
+  assert.ok(!result.csv.includes('Synthetic Canvas') && !result.csv.includes('account:course'));
+  const parsed=api.readPortableTasks(result.csv);
+  assert.equal(parsed[0].title,rows[0].title);
+  assert.equal(parsed[0].description,rows[0].detail);
+  assert.equal(parsed[0].dueMinute,5);
+  assert.equal(parsed[0].status,'deferred');
+  assert.equal(parsed[0].priority,'high');
+  assert.equal(parsed[1].title,rows[1].title);
+  assert.equal(parsed[1].status,'completed');
+  assert.throws(()=>api.makeTaskFile(rows.slice(2)),/没有可导出/);
+  assert.throws(()=>api.makeTaskFile(Array(201).fill(rows[0])),/200/);
+  assert.throws(()=>api.makeTaskFile([{...rows[0],date:'2026-02-30'}]),/无效/);
 });

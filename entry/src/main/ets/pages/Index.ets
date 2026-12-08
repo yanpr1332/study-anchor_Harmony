@@ -1,6 +1,6 @@
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
-import { saveBackupFile } from '../data/BackupFile';
+import { saveBackupFile, saveTaskFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
@@ -9,7 +9,7 @@ import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
-import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
+import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
@@ -428,6 +428,19 @@ struct Index {
     }
   }
 
+  async exportCSV(): Promise<void> {
+    if (!this.ready || this.busy) return;
+    this.busy = true;
+    try {
+      const draft = makeTaskFile(this.data.tasks);
+      const name = await saveTaskFile(this.getUIContext().getHostContext() as common.UIAbilityContext,draft.csv);
+      if (name) this.notice = '已导出 ' + draft.count + ' 条个人待办至 ' + name +
+        '；未含 Canvas 作业 ' + draft.excluded + ' 条。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '未能保存待办 CSV。';
+    } finally { this.busy = false; }
+  }
+
   async importCSV(): Promise<void> {
     if (this.csvPreview.length === 0) return;
     const next = cloneWorkspace(this.data);
@@ -755,6 +768,11 @@ struct Index {
   }
 
   @Builder csvImport() {
+    Row({space:8}) {
+      Button('导出个人待办 CSV').backgroundColor(this.green).fontSize(13).enabled(this.ready && !this.busy)
+        .onClick(() => { this.exportCSV(); })
+      Text('不含 Canvas 作业 · 文件未加密').fontSize(12).fontColor('#375749').layoutWeight(1)
+    }
     Button(this.csvOpen ? '收起 CSV 导入' : '导入桌面待办 CSV').backgroundColor('#5D7667')
       .onClick(() => { this.csvOpen = !this.csvOpen; })
     if (this.csvOpen) {

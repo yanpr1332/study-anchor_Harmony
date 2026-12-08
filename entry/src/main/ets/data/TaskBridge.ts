@@ -1,5 +1,6 @@
-import { parseTaskCSV, TASK_CSV_HEADER } from '../vendor/desktop/task-csv';
-import { parseCreateTask } from '../vendor/desktop/local-model';
+import { parseTaskCSV, exportTaskCSV, MAX_TASK_CSV_ROWS, TASK_CSV_HEADER } from '../vendor/desktop/task-csv';
+import { Item } from './WorkspaceModel';
+import { parseCreateTask, LocalTask, LocalTaskProgress, TaskPriority } from '../vendor/desktop/local-model';
 
 export class PortableTask {
   title: string = '';
@@ -35,4 +36,42 @@ export function readPortableTasks(csv: string): PortableTask[] {
 
 export function exampleTaskCSV(): string {
   return TASK_CSV_HEADER + '\n整理课程资料,示例来源：桌面 CSV,, ,normal,todo'.replace(',, ,',',,,');
+}
+
+export interface TaskFile {
+  csv: string;
+  count: number;
+  excluded: number;
+}
+
+function exportProgress(status: string): LocalTaskProgress {
+  if (!status || status === 'todo' || status === 'completed') return 'todo';
+  if (status === 'in_progress' || status === 'deferred' || status === 'cancelled') return status;
+  throw Error('存在不兼容的待办状态，未生成部分文件。');
+}
+
+export function makeTaskFile(tasks: readonly Item[]): TaskFile {
+  const rows: LocalTask[] = [];
+  for (const task of tasks) {
+    if (task.canvasKey) continue;
+    if (rows.length >= MAX_TASK_CSV_ROWS) throw Error('导出上限为 200 条个人任务，未生成部分文件。');
+    const draft = parseCreateTask({
+      title: task.title, description: task.detail, dueDate: task.date || null,
+      dueMinute: (task.dueMinute ?? -1) === -1 ? null : task.dueMinute,
+      priority: (task.priority ?? 'normal') as TaskPriority
+    });
+    const progress = exportProgress(task.status);
+    const row: LocalTask = {
+      id: '', title: draft.title, description: draft.description, dueDate: draft.dueDate,
+      dueMinute: draft.dueMinute ?? undefined, priority: draft.priority,
+      completed: task.done || task.status === 'completed', localProgress: progress,
+      createdAt: '', updatedAt: '', source: null, visible: true, hiddenAt: null, retentionExpiresAt: null
+    };
+    rows.push(row);
+  }
+  if (rows.length === 0) throw Error('没有可导出的个人待办；Canvas 作业不在此文件中。');
+  const file = exportTaskCSV(rows);
+  // Apply the importer too: no export that a desktop template reader would reject.
+  parseTaskCSV(file.csv);
+  return { csv: file.csv, count: file.count, excluded: tasks.length - file.count };
 }
