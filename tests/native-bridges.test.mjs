@@ -1524,7 +1524,7 @@ test('manual study rejects stale preview, invalid minute, overlaps, past and ine
   w.tasks.push(t);const now=new Date(2026,11,8,8).getTime();
   const p=a.manualStudyPreview(w,t.id,day,'18:00',30,now);
   for(const [time,duration] of [['18:01',30],['18:00',14],['18:00',481],['23:50',15],['08:00',15]])
-    assert.throws(()=>a.manualStudyPreview(w,t.id,day,time,duration,now),/刻度|已开始/);
+    assert.throws(()=>a.manualStudyPreview(w,t.id,day,time,duration,now),/刻度|已经开始/);
   t.title='Changed after preview';
   assert.throws(()=>a.commitManualStudy(w,p,'18:00',now,true),/重新预览/);
   const old=m.newItem(w,'Course','',day);
