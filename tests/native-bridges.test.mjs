@@ -1431,3 +1431,31 @@ test('week displays only matching dates with time-ordered entries; never changes
   assert.equal(a.weekAgenda(w,'2026-12-15')[1].events[0].title,'Other week');
   assert.equal(JSON.stringify(w),before);
 });
+
+test('month paging anchors at the first and never skips February or a new year',async()=>{
+  const a=await harness('data/WeekAgenda.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  assert.equal(a.offsetCalendarMonth('2028-01-31',1),'2028-02-01');
+  assert.equal(a.offsetCalendarMonth('2028-03-31',-1),'2028-02-01');
+  assert.equal(a.offsetCalendarMonth('2026-12-31',1),'2027-01-01');
+  assert.equal(a.offsetCalendarMonth('2026-02-29',1),'');
+  assert.equal(a.offsetCalendarMonth('9999-12-31',1),'');
+  const w=new m.Workspace();
+  const feb=a.monthAgenda(w,'2028-02-29'),flat=Array.from(feb).flatMap(row=>Array.from(row.cells));
+  assert.equal(flat[0].day,'');assert.equal(flat[1].day,'2028-02-01');
+  assert.equal(flat.filter(c=>c.day).length,29);
+  assert.equal(flat.find(c=>c.label==='29').day,'2028-02-29');
+  assert.equal(a.monthAgenda(w,'2026-02-01').flatMap(row=>row.cells).filter(c=>c.day).length,28);
+});
+test('month marks records only on the exact day, keeps counted statuses and leaves input unchanged',async()=>{
+  const a=await harness('data/WeekAgenda.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  w.events.push(m.newItem(w,'Dec course','Placed','2026-12-18'),m.newItem(w,'Jan course','Placed','2027-01-01'));
+  w.tasks.push(m.newItem(w,'Dec task','Due','2026-12-08'),m.newItem(w,'No date','',''));
+  const before=JSON.stringify(w);
+  const rows=Array.from(a.monthAgenda(w,'2026-12-18')).flatMap(row=>Array.from(row.cells));
+  assert.equal(rows[0].day,'');assert.equal(rows[1].day,'2026-12-01');
+  assert.equal(rows.find(r=>r.day==='2026-12-08').tasks,1);
+  assert.equal(rows.find(r=>r.day==='2026-12-18').events,1);
+  assert.equal(rows.reduce((n,r)=>n+r.events+r.tasks,0),2);
+  assert.equal(JSON.stringify(w),before);
+});
