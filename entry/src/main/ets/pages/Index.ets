@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { PortableEvent, readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
 import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
@@ -13,6 +14,9 @@ struct Index {
   @State notice: string = '正在读取本机数据…';
   @State title: string = '';
   @State notes: string = '';
+  @State icsOpen: boolean = false;
+  @State icsText: string = '';
+  @State icsDraft: PortableEvent[] = [];
   @State csvOpen: boolean = false;
   @State csv: string = '';
   @State csvPreview: PortableTask[] = [];
@@ -131,6 +135,54 @@ struct Index {
     this.title = item.title;
     this.detail = this.tab === 1 ? item.date : item.detail;
     this.notes = this.tab === 1 ? item.detail : '';
+  }
+
+  previewICS(): void {
+    this.icsDraft = [];
+    try {
+      this.icsDraft = readCalendar(this.icsText);
+      this.notice = '已解析 ' + this.icsDraft.length + ' 段日程，确认后才写入。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '日历文本不受支持，未导入。';
+    }
+  }
+
+  async importICS(): Promise<void> {
+    if (this.icsDraft.length === 0) return;
+    const next = cloneWorkspace(this.data);
+    let added: number = 0;
+    let repeated: number = 0;
+    let conflicts: number = 0;
+    let first: string = '';
+    for (const draft of this.icsDraft) {
+      const same = next.events.find((item: Item): boolean =>
+        item.date === draft.day && item.eventStart === draft.start &&
+        item.eventDuration === draft.duration && item.title === draft.title &&
+        (item.eventLocation ?? '') === draft.location && item.detail === draft.notes &&
+        (!item.eventUid || !draft.uid || item.eventUid === draft.uid));
+      if (same) { repeated++; continue; }
+      const occupied = next.events.some((item: Item): boolean =>
+        !!item.eventUid && (item.eventUid === draft.uid || item.eventUid === draft.replaces));
+      if (occupied) { conflicts++; continue; }
+      const row = newItem(next,draft.title,draft.notes,draft.day);
+      row.eventStart = draft.start;
+      row.eventDuration = draft.duration;
+      row.eventLocation = draft.location;
+      row.eventUid = draft.uid;
+      next.events.push(row);
+      if (!first || draft.day < first) first = draft.day;
+      added++;
+    }
+    if (next.events.length > 300) { this.notice = '日历空间不足，未导入任何记录。'; return; }
+    const result = '新增 ' + added + ' · 重复 ' + repeated + ' · 冲突保留 ' + conflicts;
+    if (added === 0) { this.notice = result; return; }
+    if (await this.save(next,result)) {
+      this.icsDraft = [];
+      this.icsText = '';
+      this.icsOpen = false;
+      this.date = first;
+      this.clearForm();
+    }
   }
 
   previewCSV(): void {
@@ -293,6 +345,10 @@ struct Index {
     Column({space:7}) {
       Text((item.done ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
       if (this.tab !== 4 && item.detail) { Text(item.detail).fontSize(14).fontColor('#375749') }
+      if (this.tab === 2 && (item.eventStart ?? -1) >= 0) {
+        Text(eventTime(item.eventStart,item.eventDuration)).fontSize(14).fontColor(this.ink)
+        if (item.eventLocation) { Text(item.eventLocation).fontSize(13).fontColor('#375749') }
+      }
       if (item.date) { Text(item.date).fontSize(12).fontColor('#375749') }
       if (this.tab === 1) { Text(this.taskMeta(item)).fontSize(12).fontColor('#375749') }
       if (this.tab === 4 && this.reveal === item.id) { Text(item.detail).fontSize(16).fontColor(this.ink) }
@@ -335,6 +391,30 @@ struct Index {
   moveDay(delta: number): void {
     this.clearForm();
     this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
+  }
+
+  @Builder icsImport() {
+    Button(this.icsOpen ? '收起 ICS 导入' : '导入桌面日历 ICS').backgroundColor('#5D7667')
+      .onClick(() => { this.icsOpen = !this.icsOpen; })
+    if (this.icsOpen) {
+      Text('粘贴 ICS 文本，最多 120000 字符。只新增，不覆盖或删除已存事件。').fontSize(13).fontColor('#375749')
+      TextArea({placeholder:'粘贴 ICS', text:this.icsText}).height(90).maxLength(120000)
+        .onChange((s:string) => { this.icsText = s; this.icsDraft = []; })
+      Row({space:8}) {
+        Button('填入测试日程').backgroundColor('#5D7667').onClick(() => {
+          this.icsText = sampleCalendar(validDay(this.date) ? this.date : dayKey(new Date()));
+          this.icsDraft = [];
+        })
+        Button('预览').backgroundColor(this.green).onClick(() => { this.previewICS(); })
+      }
+      ForEach(this.icsDraft.slice(0,8), (row: PortableEvent) => {
+        Text(row.day + ' · ' + eventTime(row.start,row.duration) + ' · ' + row.title).fontSize(13).fontColor(this.ink)
+      })
+      if (this.icsDraft.length > 0) {
+        Button('确认导入 ' + this.icsDraft.length + ' 段').backgroundColor(this.green).enabled(!this.busy)
+          .onClick(() => { this.importICS(); })
+      }
+    }
   }
 
   @Builder csvImport() {
@@ -381,6 +461,7 @@ struct Index {
     if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
     this.editor()
     if (this.tab === 1) { this.csvImport() }
+    if (this.tab === 2) { this.icsImport() }
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
     ForEach(this.shown(), (item: Item) => {
       this.row(item)

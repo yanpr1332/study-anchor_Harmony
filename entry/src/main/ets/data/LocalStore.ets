@@ -10,6 +10,10 @@ export class Item {
   done: boolean = false;
   checks: number = 0;
   dueMinute: number = -1;
+  eventStart: number = -1;
+  eventDuration: number = 0;
+  eventLocation: string = '';
+  eventUid: string = '';
   priority: string = 'normal';
   status: string = 'todo';
 }
