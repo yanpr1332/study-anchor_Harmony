@@ -1502,3 +1502,37 @@ test('cross-midnight recorded focus appears once per calendar day but effective 
   assert.equal(jan.find(c=>c.day==='2027-01-01').focus,1);
   assert.equal(w.events.length,0);assert.equal(w.points,1);
 });
+
+test('manual study schedules several fresh blocks without changing deadline, rewards or planner receipt',async()=>{
+  const a=await harness('data/ManualStudy.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), t=m.newItem(w,'Review','', '2026-12-09');
+  t.dueMinute=540;w.tasks.push(t);w.points=2;w.planUndo=[];
+  const now=new Date(2026,11,8,8).getTime(),day='2026-12-08';
+  const p=a.manualStudyPreview(w,t.id,day,'18:00',45,now);
+  assert.equal(w.events.length,0);assert.throws(()=>a.commitManualStudy(w,p,'18:00',now,false),/确认/);
+  const next=a.commitManualStudy(w,p,'18:00',now,true);
+  const second=a.manualStudyPreview(next,t.id,day,'18:45',15,now);
+  const done=a.commitManualStudy(next,second,'18:45',now,true);
+  assert.equal(done.events.length,2);assert.equal(done.events[1].planTaskId,t.id);
+  assert.equal(JSON.stringify(done.tasks),JSON.stringify(w.tasks));
+  assert.equal(JSON.stringify(done.planUndo),'[]');assert.equal(done.points,2);
+  assert.equal(next.events.length,1);assert.equal(w.events.length,0);
+});
+test('manual study rejects stale preview, invalid minute, overlaps, past and ineligible task with no write',async()=>{
+  const a=await harness('data/ManualStudy.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), day='2026-12-08',t=m.newItem(w,'Review','',day);
+  w.tasks.push(t);const now=new Date(2026,11,8,8).getTime();
+  const p=a.manualStudyPreview(w,t.id,day,'18:00',30,now);
+  for(const [time,duration] of [['18:01',30],['18:00',14],['18:00',481],['23:50',15],['08:00',15]])
+    assert.throws(()=>a.manualStudyPreview(w,t.id,day,time,duration,now),/刻度|已开始/);
+  t.title='Changed after preview';
+  assert.throws(()=>a.commitManualStudy(w,p,'18:00',now,true),/重新预览/);
+  const old=m.newItem(w,'Course','',day);
+  old.eventStart=1085;old.eventDuration=30;w.events.push(old);
+  assert.throws(()=>a.manualStudyPreview(w,t.id,day,'18:00',15,now),/冲突/);
+  old.eventStart=-1;
+  assert.throws(()=>a.manualStudyPreview(w,t.id,day,'16:00',15,now),/冲突/);
+  t.done=true;
+  assert.throws(()=>a.manualStudyPreview(w,t.id,day,'10:00',15,now),/不可选/);
+  assert.equal(w.events.length,1);
+});
