@@ -29,6 +29,8 @@ import { AgendaDay, MonthCell, MonthWeek, MONTH_WEEKDAYS, weekAgenda, monthAgend
 
 import { CalendarFocus, calendarFocusForDay } from '../data/CalendarFocus';
 
+import { ManualStudyDraft, manualStudyOptions, manualStudyPreview, commitManualStudy } from '../data/ManualStudy';
+
 @Entry
 @Component
 struct Index {
@@ -80,6 +82,13 @@ struct Index {
   @State detail: string = '';
   @State date: string = dayKey(new Date());
   @State calendarView: number = 0;
+  @State manualOpen: boolean = false;
+  @State manualTask: number = 0;
+  @State manualDay: string = '';
+  @State manualClock: string = '18:00';
+  @State manualDuration: number = 30;
+  @State manualDraft: ManualStudyDraft | null = null;
+  @State manualMessage: string = '';
   @State calendarMonth: string = offsetCalendarMonth(dayKey(new Date()),0);
   @State query: string = '';
   @State edit: number = 0;
@@ -191,6 +200,8 @@ struct Index {
     this.fixedOpen = false;
     this.fixedMoveId = 0;
     this.fixedMoveDraft = [];
+    this.manualOpen = false;
+    this.manualDraft = null;
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -1244,6 +1255,8 @@ struct Index {
   moveDay(delta: number): void {
     this.clearForm();
     this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
+    this.manualOpen = false;
+    this.manualDraft = null;
   }
 
   openNoteExport(id:number): void {
@@ -1747,6 +1760,8 @@ struct Index {
       this.fixedDraft=[];
       this.fixedMoveId=0;
       this.fixedMoveDraft=[];
+      this.manualOpen=false;
+      this.manualDraft=null;
     }
     this.date=day;
     this.calendarView=view;
@@ -1847,6 +1862,104 @@ struct Index {
     else { this.dayRecords() }
   }
 
+  manualTaskOptions(): SelectOption[] {
+    return manualStudyOptions(this.data).map((task: Item): SelectOption=>({value:task.title}));
+  }
+
+  manualTaskLabel(): string {
+    return manualStudyOptions(this.data).find((task:Item):boolean=>task.id===this.manualTask)?.title ?? '选择待办';
+  }
+
+  resetManualDraft(): void {
+    this.manualDraft=null;
+    this.manualMessage='';
+  }
+
+  toggleManualStudy(): void {
+    this.manualOpen=!this.manualOpen;
+    this.resetManualDraft();
+    if (this.manualOpen) {
+      this.manualDay=this.calendarDate();
+      this.manualTask=0;
+      this.manualClock='18:00';
+      this.manualDuration=30;
+    }
+  }
+
+  prepareManualStudy(): void {
+    this.resetManualDraft();
+    try {
+      this.manualDraft=manualStudyPreview(this.data,this.manualTask,this.manualDay,this.manualClock,
+        this.manualDuration,Date.now());
+    } catch (error) {this.manualMessage=error instanceof Error?error.message:'未生成预览。';}
+  }
+
+  async saveManualStudy(): Promise<void> {
+    if (this.busy||!this.manualOpen||this.manualDraft===null) return;
+    const draft=this.manualDraft;
+    try {
+      const next=commitManualStudy(this.data,draft,this.manualClock,Date.now(),true);
+      if (await this.save(next,'已写入执行时间，待办截止未修改。')) {
+        this.date=draft.day;
+        this.manualOpen=false;
+        this.resetManualDraft();
+      }
+    } catch (error) {
+      this.manualDraft=null;
+      this.manualMessage=error instanceof Error?error.message:'未写入执行时间。';
+    }
+  }
+
+  @Builder manualStudyPane() {
+    Button(this.manualOpen?'收起任务执行时间':'+ 安排任务时间').fontSize(13).backgroundColor('#5D7667')
+      .enabled(!this.busy).onClick(()=>{this.toggleManualStudy();})
+    if (this.manualOpen) {
+      Column({space:7}) {
+        Text('任务执行时间 · 不改变截止日期').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.ink)
+        if (this.manualTaskOptions().length===0) {
+          Text('暂无可安排的待办。').fontSize(13).fontColor('#375749')
+        } else {
+          Select(this.manualTaskOptions()).value(this.manualTaskLabel()).width('100%')
+            .onSelect((i:number)=>{
+              this.manualTask=manualStudyOptions(this.data)[i]?.id ?? 0;
+              this.resetManualDraft();
+            })
+          Row({space:6}) {
+            TextInput({placeholder:'YYYY-MM-DD',text:this.manualDay}).maxLength(10).layoutWeight(3)
+              .onChange((s:string)=>{this.manualDay=s;this.resetManualDraft();})
+            TextInput({placeholder:'HH:mm',text:this.manualClock}).maxLength(5).layoutWeight(2)
+              .onChange((s:string)=>{this.manualClock=s;this.resetManualDraft();})
+          }.width('100%')
+          Row({space:6}) {
+            ForEach(['08:00','12:00','18:00','20:00'],(clock:string)=>{
+              Button(clock).fontSize(12).padding(3).layoutWeight(1)
+                .backgroundColor(clock===this.manualClock?this.green:'#5D7667')
+                .onClick(()=>{this.manualClock=clock;this.resetManualDraft();})
+            },(clock:string):string=>clock)
+          }.width('100%')
+          Row({space:6}) {
+            Button('−5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration>15)
+              .onClick(()=>{this.manualDuration-=5;this.resetManualDraft();})
+            Text(this.manualDuration+' 分钟').fontSize(13).fontColor(this.ink)
+            Button('+5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration<480)
+              .onClick(()=>{this.manualDuration+=5;this.resetManualDraft();})
+          }.width('100%')
+          Button('预览执行时间').fontSize(13).backgroundColor(this.green)
+            .enabled(!this.busy&&this.manualTask>0).onClick(()=>{this.prepareManualStudy();})
+          if (this.manualMessage) {
+            Text(this.manualMessage).fontSize(13).fontColor('#923E30')
+          }
+          if (this.manualDraft!==null) {
+            Text(this.manualDraft.title+' · '+this.manualDraft.day+' '+
+              eventTime(this.manualDraft.start,this.manualDraft.duration)).fontSize(13).fontColor(this.ink)
+            Button('确认写入').fontSize(13).backgroundColor(this.green).enabled(!this.busy)
+              .onClick(()=>{this.saveManualStudy();})
+          }
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor('#FFFFFF').borderRadius(9)
+    }
+  }
+
   @Builder calendarFocusPane(rows: CalendarFocus[]) {
     if (rows.length>0) {
       Column({space:6}) {
@@ -1867,6 +1980,7 @@ struct Index {
         Text(this.date).layoutWeight(1).textAlign(TextAlign.Center).fontColor(this.ink)
         Button('后一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(1); })
       }.width('100%')
+      this.manualStudyPane()
       this.calendarFocusPane(calendarFocusForDay(this.data,this.date))
       Row({space:8}) {
         Button('导出本机日历 ICS').fontSize(13).backgroundColor(this.green).enabled(this.ready && !this.busy)
