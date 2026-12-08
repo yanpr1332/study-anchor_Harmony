@@ -1590,7 +1590,9 @@ struct Index {
       Button('开始专注').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.startFocus(); })
     } else {
       Text(focusTaskTitle(this.data.tasks,this.data.focusTaskId)).fontColor(this.ink)
-      if (this.data.focusPausedAt) Text('已暂停 · 重开应用也会保留剩余时间').fontSize(13).fontColor('#375749')
+      if (this.data.focusPausedAt) {
+        Text('已暂停 · 重开应用也会保留剩余时间').fontSize(13).fontColor('#375749')
+      }
       Row({space:8}) {
         Button(this.data.focusPausedAt ? '继续专注' : '暂停专注').backgroundColor(this.green)
           .enabled(!this.busy).onClick(() => { this.toggleFocusPause(); })
