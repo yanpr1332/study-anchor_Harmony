@@ -52,6 +52,7 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
       if (name === './fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
       if (name === './EmailKnowledge') return load('data/EmailKnowledge.ts');
+      if (name === './LatexKnowledge') return load('data/LatexKnowledge.ts');
       if (name === './HtmlKnowledge') return load('data/HtmlKnowledge.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
@@ -1214,4 +1215,38 @@ test('plan undo is tied to the latest unchanged future local batch and refuses s
  assert.equal(result.events.length,1);
  assert.equal(result.events[0].planTaskId,1);
  assert.throws(()=>api.previewLocalPlanUndo(result,now),/没有可撤回/);
+});
+
+
+test('LaTeX file preserves source, renders only reading text, and cites original snippets across macros',async()=>{
+  const k=await harness('data/KnowledgeBatch.ts',{}), l=await harness('data/LatexKnowledge.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{}), e=await harness('data/KnowledgeEvidence.ts',{});
+  const b=await harness('data/StudyBackup.ts',{});
+  const raw=['\\documentclass{article}','% secret-comment','\\section{Vector spaces}',
+    'A \\textbf{vector} space has a basis. % ignore this',
+    '\\input{local-file.tex}','\\href{https://external.invalid}{Visible label}',
+    '100\\% observed.','\\end{document}'].join('\r\n');
+  const prepared=k.prepareKnowledge('Linear Algebra.tex','.tex',raw);
+  assert.equal(prepared.body,raw);
+  const view=l.localLatexReading(raw);
+  assert.match(view,/Vector spaces A vector space has a basis/);
+  assert.match(view,/Visible label/);
+  assert.doesNotMatch(view,/secret-comment|ignore this|local-file|external\.invalid/);
+  const plan=k.planKnowledgeBatch(new m.Workspace(),[prepared],'2026-12-08');
+  const hit=e.findKnowledgeEvidence(plan.data.notes,'vector space has')[0];
+  assert.equal(hit.label,'正文匹配'); assert.equal(hit.note.sourceFile,'Linear Algebra.tex');
+  const withoutEllipses=hit.excerpt.replace(/^…|…$/g,'');
+  assert.ok(raw.includes(withoutEllipses));
+  assert.match(hit.excerpt,/\\textbf\{vector\}/);
+  assert.equal(e.findKnowledgeEvidence(plan.data.notes,'secret-comment').length,0);
+  assert.equal(b.readStudyBackup(JSON.stringify(b.makeStudyBackup(plan.data))).notes[0].detail,raw);
+});
+
+test('LaTeX selection rejects unreadable, command-only or oversized inputs without changing other sources',async()=>{
+  const k=await harness('data/KnowledgeBatch.ts',{});
+  for(const raw of ['','% Only a comment','\\documentclass{article}\n\\input{secret.tex}','Contains \u0000 control','A'.repeat(40001)]){
+    assert.throws(()=>k.prepareKnowledge('Course.latex','.latex',raw),/LaTeX/);
+  }
+  assert.throws(()=>k.prepareKnowledge('file.tex.exe','.tex','Plain'),/类型/);
+  assert.equal(k.prepareKnowledge('Plain.txt','.txt','Exact  text.').body,'Exact  text.');
 });
