@@ -1119,3 +1119,55 @@ test('study backup admits only canonical announcement provenance, never credenti
     assert.throws(()=>b.readStudyBackup(JSON.stringify({...snapshot,notes:[{...snapshot.notes[0],sourceWeb:untrusted}]})),/未导入/);
   }
 });
+
+
+test('paused focus survives reloading; restarts and repeated pauses preserve one reward and true elapsed time',async()=>{
+  const f=await harness('data/FocusBridge.ts',{}), m=await harness('data/WorkspaceModel.ts',{});
+  const start=Date.UTC(2026,11,8,10);
+  const w=new m.Workspace(),task=m.newItem(w,'Linked QA task','','');
+  w.tasks.push(task);
+  f.armFocus(w,2,task.id,start);
+  f.pauseFocus(w,start+15000);
+  const reopened=JSON.parse(JSON.stringify(w));
+  assert.equal(f.focusRemainingSeconds(reopened,start+3600000),105);
+  assert.equal(f.settleFocus(reopened,start+3600000,false),null);
+  assert.throws(()=>f.resumeFocus(reopened,start+14999),/无法继续/);
+  f.resumeFocus(reopened,start+3600000);
+  assert.equal(f.focusRemainingSeconds(reopened,start+3600000),105);
+  f.pauseFocus(reopened,start+3612000);
+  assert.equal(f.focusRemainingSeconds(reopened,start+4500000),93);
+  f.resumeFocus(reopened,start+4500000);
+  assert.equal(f.settleFocus(reopened,start+4592999,false),null);
+  const entry=f.settleFocus(reopened,start+4599999,false);
+  assert.equal(entry.focusStartedAt,start);
+  assert.equal(entry.focusEndedAt,start+4593000);
+  assert.equal(entry.focusElapsedSeconds,120);
+  assert.equal(entry.focusTaskId,task.id);
+  assert.equal(reopened.points,2);
+  assert.equal(f.settleFocus(reopened,start+4600000,true),null);
+  assert.equal(reopened.sessions.length,1);
+  assert.equal(reopened.tasks[0].done,false);
+});
+
+test('manual stop while paused never awards points; validates legacy and invalid clocks and duration boundaries',async()=>{
+  const f=await harness('data/FocusBridge.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const start=Date.UTC(2026,11,8,10);
+  const w=new m.Workspace();
+  w.focusEnd=start+60000;w.focusMinutes=1;
+  f.pauseFocus(w,start+9500);
+  assert.throws(()=>f.pauseFocus(w,start+10000),/无法暂停/);
+  assert.equal(f.settleFocus(w,start+1000,true),null);
+  const entry=f.settleFocus(w,start+900000,true);
+  assert.equal(entry.focusStartedAt,undefined);
+  assert.equal(entry.focusEndedAt,start+900000);
+  assert.equal(entry.focusElapsedSeconds,9);
+  assert.equal(entry.focusOutcome,'manual');
+  assert.equal(w.points,0);
+  assert.throws(()=>f.resumeFocus(w,start+1000000),/无法继续/);
+  for(const invalid of [0,181,2.5,NaN]) assert.throws(()=>f.armFocus(w,invalid,0,start),/无法开始/);
+  assert.throws(()=>f.armFocus(w,1,0,Number.MAX_SAFE_INTEGER),/无法开始/);
+  f.armFocus(w,180,0,start);
+  assert.throws(()=>f.pauseFocus(w,start-1),/无法暂停/);
+  assert.equal(f.focusRemainingSeconds(w,start-1),10800);
+  assert.deepEqual([f.focusMinutesStep(1,-10),f.focusMinutesStep(1,1),f.focusMinutesStep(179,10)],[1,2,180]);
+});
