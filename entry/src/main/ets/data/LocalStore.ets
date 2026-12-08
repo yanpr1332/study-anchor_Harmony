@@ -1,64 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
-import { dayOffset, validCivilDay } from '../vendor/desktop/planning-model';
-
-export class Item {
-  id: number = 0;
-  title: string = '';
-  detail: string = '';
-  date: string = '';
-  done: boolean = false;
-  checks: number = 0;
-  dueMinute: number = -1;
-  eventStart: number = -1;
-  eventDuration: number = 0;
-  eventLocation: string = '';
-  eventUid: string = '';
-  sourceFile: string = '';
-  canvasKey: string = '';
-  priority: string = 'normal';
-  status: string = 'todo';
-}
-
-export class Workspace {
-  version: number = 1;
-  nextId: number = 1;
-  tasks: Item[] = [];
-  events: Item[] = [];
-  notes: Item[] = [];
-  cards: Item[] = [];
-  sessions: Item[] = [];
-  rewards: Item[] = [];
-  focusEnd: number = 0;
-  focusMinutes: number = 0;
-  points: number = 0;
-}
-
-export function dayKey(value: Date): string {
-  return value.getFullYear().toString() + '-' + (value.getMonth() + 1).toString().padStart(2,'0') +
-    '-' + value.getDate().toString().padStart(2,'0');
-}
-
-export function shiftDay(day: string, delta: number): string {
-  return dayOffset(day,delta);
-}
-
-export function validDay(day: string): boolean {
-  return validCivilDay(day);
-}
-
-export function cloneWorkspace(data: Workspace): Workspace {
-  return JSON.parse(JSON.stringify(data)) as Workspace;
-}
-
-export function newItem(data: Workspace, title: string, detail: string, date: string): Item {
-  const item = new Item();
-  item.id = data.nextId++;
-  item.title = title.trim();
-  item.detail = detail.trim();
-  item.date = date;
-  return item;
-}
+import { Workspace } from './WorkspaceModel';
+export { Item, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from './WorkspaceModel';
 
 export class LocalStore {
   private db?: relationalStore.RdbStore;

@@ -1,4 +1,4 @@
-import { Item, Workspace, cloneWorkspace, validDay } from './LocalStore';
+import { Item, Workspace, cloneWorkspace, validDay } from './WorkspaceModel';
 
 const FORMAT = 'study-anchor-harmony-study-data';
 const VERSION = 1;
