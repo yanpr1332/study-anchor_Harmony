@@ -13,6 +13,7 @@ import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
+import { gradeReview, isCardDue, moveReview, reviewRevision } from '../data/ReviewSchedule';
 import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../data/TaskPrerequisites';
 import { armFocus, settleFocus, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
@@ -63,6 +64,11 @@ struct Index {
   @State query: string = '';
   @State edit: number = 0;
   @State reveal: number = 0;
+  @State reviewToday: string = dayKey(new Date());
+  @State reviewUpcoming: boolean = false;
+  @State reviewTarget: number = 0;
+  @State reviewDate: string = '';
+  private reviewExpected: number = 0;
   @State draftPlan: LocalPlanDraft | null = null;
   @State planTasks: number[] = [];
   @State planWindow: number = 1;
@@ -145,6 +151,7 @@ struct Index {
     this.notes = '';
     this.edit = 0;
     this.reveal = 0;
+    this.reviewTarget = 0;
   }
 
   list(data: Workspace, screen: number): Item[] {
@@ -193,6 +200,7 @@ struct Index {
       item.detail = screen === 1 ? this.notes.trim() : detail;
       if (screen === 1 || screen === 2) item.date = date;
     }
+    if (screen === 4 && this.edit !== 0) item.reviewRevision = reviewRevision(item)+1;
     if (screen === 1 && taskDraft !== null) {
       item.detail = taskDraft.description;
       item.date = taskDraft.date;
@@ -601,13 +609,37 @@ struct Index {
   }
 
   async grade(item: Item, remembered: boolean): Promise<void> {
+    if (this.busy) return;
     const next = cloneWorkspace(this.data);
     const row = next.cards.find((r: Item): boolean => r.id === item.id);
-    const today = dayKey(new Date());
-    if (!row || row.date > today) return;
-    row.checks = remembered ? row.checks + 1 : 0;
-    row.date = shiftDay(today,remembered ? Math.min(30,Math.pow(2,row.checks-1)) : 1);
-    if (await this.save(next,'下次复习：' + row.date)) this.reveal = 0;
+    if (!row) return;
+    try {
+      gradeReview(row,reviewRevision(item),remembered,dayKey(new Date()));
+      if (await this.save(next,'下次复习：' + row.date)) { this.reveal = 0; this.reviewTarget = 0; }
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未记录评分。'; }
+  }
+
+  chooseReviewDate(item: Item): void {
+    this.reviewTarget=item.id;
+    this.reviewExpected=reviewRevision(item);
+    this.reviewDate=item.date < this.reviewToday ? this.reviewToday : item.date;
+    this.reveal=0;
+  }
+
+  offsetReviewDate(delta: number): void {
+    const target=shiftDay(this.reviewDate,delta);
+    if (validDay(target) && target>=this.reviewToday) this.reviewDate=target;
+  }
+
+  async changeReviewDate(id: number, expected: number, date: string): Promise<void> {
+    if (this.busy) return;
+    const next=cloneWorkspace(this.data);
+    const row=next.cards.find((r:Item):boolean=>r.id===id);
+    if (!row) { this.notice='卡片不再可用。'; return; }
+    try {
+      moveReview(row,expected,date,dayKey(new Date()));
+      if (await this.save(next,'下次复习：'+date)) { this.reviewTarget=0; this.reveal=0; }
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未改期。'; }
   }
 
   choosePlanTask(id: number): void {
@@ -662,6 +694,7 @@ struct Index {
   }
 
   refreshDeadlines(now: number): void {
+    this.reviewToday=dayKey(new Date(now));
     this.checkedMinute = Math.floor(now/60000);
     this.dueItems = pendingDeadlines(this.data.tasks,now,dayKey(new Date(now)));
   }
@@ -696,7 +729,8 @@ struct Index {
     const today = dayKey(new Date());
     if (this.tab === 2) return this.data.events.filter((r: Item): boolean => r.date === this.date);
     if (this.tab === 3) return this.data.notes;
-    if (this.tab === 4) return this.data.cards.filter((r: Item): boolean => r.date <= today);
+    if (this.tab === 4) return this.data.cards.filter((r: Item): boolean => isCardDue(r,this.reviewToday) !== this.reviewUpcoming)
+      .sort((a: Item,b: Item):number=>a.date.localeCompare(b.date)||a.id-b.id);
     return this.data.tasks;
   }
 
@@ -731,7 +765,7 @@ struct Index {
         }
         if (this.tab === 4 && this.reveal !== item.id) {
           Button('查看答案').fontSize(13).backgroundColor(this.green).onClick(() => { this.reveal = item.id; })
-        } else if (this.tab === 4) {
+        } else if (this.tab === 4 && isCardDue(item,this.reviewToday)) {
           Button('记住了').fontSize(13).backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.grade(item,true); })
           Button('再复习').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.grade(item,false); })
         }
@@ -741,7 +775,31 @@ struct Index {
         }
         Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
       }
+      if (this.tab === 4) { this.reviewControls(item) }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
+  }
+
+  @Builder reviewControls(item: Item) {
+    Row({space:8}) {
+      if (isCardDue(item,this.reviewToday)) {
+        Button('跳过今天').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.changeReviewDate(item.id,reviewRevision(item),shiftDay(this.reviewToday,1)); })
+      }
+      Button(this.reviewTarget===item.id ? '取消改期' : '调整日期').fontSize(13).backgroundColor(this.green).enabled(!this.busy)
+        .onClick(() => { if (this.reviewTarget===item.id) this.reviewTarget=0; else this.chooseReviewDate(item); })
+    }.width('100%')
+    if (this.reviewTarget===item.id) {
+      Text('拟改为 ' + this.reviewDate).fontColor(this.ink)
+      Row({space:5}) {
+        Button('今天').fontSize(12).onClick(() => { this.reviewDate=this.reviewToday; })
+        Button('明天').fontSize(12).onClick(() => { this.reviewDate=shiftDay(this.reviewToday,1); })
+        Button('−1 天').fontSize(12).onClick(() => { this.offsetReviewDate(-1); })
+        Button('+1 天').fontSize(12).onClick(() => { this.offsetReviewDate(1); })
+        Button('+7 天').fontSize(12).onClick(() => { this.offsetReviewDate(7); })
+      }
+      Button('保存复习日期').fontSize(13).backgroundColor(this.green).enabled(!this.busy)
+        .onClick(() => { this.changeReviewDate(item.id,this.reviewExpected,this.reviewDate); })
+    }
   }
 
   @Builder taskWorkflowFields() {
@@ -1042,7 +1100,15 @@ struct Index {
         }
       }
     }
-    if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
+    if (this.tab === 4) {
+      Text('按设备本地日期复习 · ' + this.reviewToday).fontColor('#375749')
+      Row({space:8}) {
+        Button('今日到期').layoutWeight(1).backgroundColor(!this.reviewUpcoming ? this.green : '#5D7667')
+          .onClick(() => { this.reviewUpcoming=false; this.reviewTarget=0; this.reveal=0; })
+        Button('之后复习').layoutWeight(1).backgroundColor(this.reviewUpcoming ? this.green : '#5D7667')
+          .onClick(() => { this.reviewUpcoming=true; this.reviewTarget=0; this.reveal=0; })
+      }.width('100%')
+    }
     if (this.tab === 3) { this.knowledgeImport() }
     this.editor()
     if (this.tab === 1) { this.deadlinePane(300) }
@@ -1157,7 +1223,7 @@ struct Index {
       }
       Text('今天日程 ' + this.data.events.filter((r: Item): boolean => r.date === dayKey(new Date())).length + ' 项')
         .fontColor(this.ink)
-      Text('待复习 ' + this.data.cards.filter((r: Item): boolean => r.date <= dayKey(new Date())).length +
+      Text('待复习 ' + this.data.cards.filter((r: Item): boolean => isCardDue(r,this.reviewToday)).length +
         ' 张 · 积分 ' + this.data.points).fontColor(this.ink)
       Text('等待前置待办 ' + this.data.tasks.filter((r:Item):boolean=>taskIsActive(r) && !prerequisitesReady(this.data.tasks,r)).length + ' 项')
         .fontSize(13).fontColor('#375749')

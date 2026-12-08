@@ -731,3 +731,37 @@ test('local planner unlocks only after the direct prerequisite is complete, then
   assert.equal(f.prerequisitesReady(w.tasks,a),false);
   assert.equal(w.events.length,1);
 });
+
+test('review rescheduling preserves streak and legacy fields, and rejects stale version and past dates',async()=>{
+  const r=await harness('data/ReviewSchedule.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),c=m.newItem(w,'Review fixture','Real local text','2026-12-30');
+  c.checks=4;
+  r.moveReview(c,0,'2027-01-01','2026-12-31');
+  assert.equal(c.checks,4);assert.equal(c.detail,'Real local text');assert.equal(c.lastReviewDay,undefined);
+  assert.equal(r.isCardDue(c,'2026-12-31'),false);
+  assert.throws(()=>r.moveReview(c,0,'2026-12-31','2026-12-31'),/变化/);
+  assert.throws(()=>r.moveReview(c,1,'2026-12-30','2026-12-31'),/今天/);
+  assert.throws(()=>r.moveReview(c,1,'2027-02-30','2026-12-31'),/今天/);
+  r.moveReview(c,1,'2026-12-31','2026-12-31');
+  assert.equal(r.isCardDue(c,'2026-12-31'),true);
+});
+
+test('graded cards cannot return to the same day and preserve the marker through learning backup',async()=>{
+  const r=await harness('data/ReviewSchedule.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const b=await harness('data/StudyBackup.ts',{});
+  const w=new m.Workspace(),c=m.newItem(w,'Review fixture','Synthetic answer','2026-12-31');
+  c.checks=1;w.cards.push(c);
+  r.gradeReview(c,0,true,'2026-12-31');
+  assert.equal(c.date,'2027-01-02');assert.equal(c.checks,2);
+  assert.throws(()=>r.moveReview(c,1,'2026-12-31','2026-12-31'),/已评分/);
+  assert.throws(()=>r.gradeReview(c,1,false,'2026-12-31'),/已评分|未到期/);
+  r.moveReview(c,1,'2027-01-01','2026-12-31');
+  const restored=b.mergeStudyBackup(new m.Workspace(),b.readStudyBackup(JSON.stringify(b.makeStudyBackup(w)))).data.cards[0];
+  assert.equal(restored.lastReviewDay,'2026-12-31');assert.equal(restored.checks,2);
+  assert.equal(r.reviewRevision(restored),0);
+  assert.equal(r.isCardDue(restored,'2027-01-01'),true);
+  r.gradeReview(restored,0,false,'2027-01-01');
+  assert.equal(restored.checks,0);assert.equal(restored.date,'2027-01-02');
+});

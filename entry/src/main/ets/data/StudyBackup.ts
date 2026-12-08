@@ -62,6 +62,11 @@ function row(value: unknown, kind: string): Item {
     result.eventUid = str(r.eventUid ?? '',4096);
   } else if (kind === 'cards') {
     result.checks = num(r.checks,0,1000000);
+    if (r.lastReviewDay !== undefined) {
+      const last = str(r.lastReviewDay,10);
+      if (!validDay(last) || last >= result.date) throw invalid();
+      result.lastReviewDay = last;
+    }
   } else {
     result.sourceFile = str(r.sourceFile ?? '',200);
     result.sourceWeb = str(r.sourceWeb ?? '',160);

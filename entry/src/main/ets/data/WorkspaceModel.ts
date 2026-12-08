@@ -7,6 +7,8 @@ export class Item {
   date: string = '';
   done: boolean = false;
   checks: number = 0;
+  lastReviewDay?: string;
+  reviewRevision?: number;
   dueMinute: number = -1;
   eventStart: number = -1;
   eventDuration: number = 0;

@@ -4,7 +4,8 @@ on:
   push:
     branches:
       - main
-      - chore/harmony-native-ci
+      - 'feat/harmony-**'
+      - 'chore/harmony-**'
   pull_request:
     branches:
       - main
