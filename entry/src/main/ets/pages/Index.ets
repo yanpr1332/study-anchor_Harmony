@@ -1,3 +1,4 @@
+import { isLatexFile, localLatexReading } from '../data/LatexKnowledge';
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
 import { saveBackupFile, saveTaskFile, saveCalendarFile } from '../data/BackupFile';
@@ -314,7 +315,7 @@ struct Index {
     this.busy = true;
     try {
       const files = await selectTexts(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        ['.md','.txt','.srt','.vtt','.html','.htm','.eml'],KNOWLEDGE_BATCH_LIMIT-count);
+        ['.md','.txt','.srt','.vtt','.html','.htm','.eml','.tex','.latex'],KNOWLEDGE_BATCH_LIMIT-count);
       if (!files.length || this.tab !== 3) return;
       const prepared: KnowledgeFile[] = previous ? previous.files.slice() : [];
       for (const picked of files) {
@@ -344,7 +345,8 @@ struct Index {
       if (!plan.accepted) return;
       if (await this.save(plan.data,'已保存 ' + plan.accepted + ' 份，跳过相同正文 ' + plan.duplicates + ' 份。')) {
         this.knowledgeBatch = null;
-        this.openNote = plan.firstId;
+        const saved=plan.data.notes.find(n=>n.id===plan.firstId);
+        this.openNote = saved && isLatexFile(saved.sourceFile ?? '') ? 0 : plan.firstId;
         this.clearEvidence();
       }
     } catch (error) {
@@ -1016,11 +1018,24 @@ struct Index {
       .onClick(() => { this.go(index); })
   }
 
+  noteText(item:Item): string {
+    if (this.tab !== 3) return item.detail;
+    if (isLatexFile(item.sourceFile ?? '') && this.openNote !== item.id) {
+      return localLatexReading(item.detail).slice(0,280);
+    }
+    return this.openNote === item.id ? item.detail : item.detail.slice(0,280);
+  }
+
+  importExcerpt(file: KnowledgeFile): string {
+    const content=isLatexFile(file.name) ? localLatexReading(file.body) : file.body;
+    return content.slice(0,140)+(content.length>140?'…':'');
+  }
+
   @Builder row(item: Item) {
     Column({space:7}) {
       Text(((this.tab === 1 ? effectiveTaskStatus(item) === 'completed' : item.done) ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
       if (this.tab !== 4 && item.detail) {
-        Text(this.tab === 3 && this.openNote !== item.id ? item.detail.slice(0,280) : item.detail)
+        Text(this.noteText(item))
           .fontSize(14).fontColor('#375749')
       }
       if (this.tab === 3 && item.sourceFile) { Text('原文件：' + item.sourceFile).fontSize(12).fontColor('#375749') }
@@ -1054,7 +1069,10 @@ struct Index {
           Button('记住了').fontSize(13).backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.grade(item,true); })
           Button('再复习').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.grade(item,false); })
         }
-        if (this.tab === 3 && item.detail.length > 280) {
+        if (this.tab === 3 && isLatexFile(item.sourceFile ?? '')) {
+          Button(this.openNote===item.id ? '收起 TeX 源码' : '查看 TeX 源码').fontSize(13).backgroundColor(this.green)
+            .onClick(() => { this.openNote=this.openNote===item.id ? 0 : item.id; })
+        } else if (this.tab === 3 && item.detail.length > 280) {
           Button(this.openNote === item.id ? '收起正文' : '查看全文').fontSize(13).backgroundColor(this.green)
             .onClick(() => { this.openNote = this.openNote === item.id ? 0 : item.id; })
         }
@@ -1193,7 +1211,7 @@ struct Index {
   }
 
   @Builder knowledgeImport() {
-    Text('支持 Markdown、纯文本、字幕、HTML 和 EML 邮件正文。不会打开链接或导入邮件附件。').fontSize(13).fontColor('#375749')
+    Text('支持 Markdown、纯文本、字幕、HTML、EML 邮件正文和 LaTeX。不会打开链接或编译源码。').fontSize(13).fontColor('#375749')
     Button(this.knowledgeBatch ? '继续选择文件' : '选择知识文件（最多 8 份）').backgroundColor(this.green)
       .enabled(!this.busy && (!this.knowledgeBatch || this.knowledgeBatch.files.length < KNOWLEDGE_BATCH_LIMIT))
       .onClick(() => { this.pickKnowledgeBatch(); })
@@ -1204,7 +1222,7 @@ struct Index {
       ForEach(this.knowledgeBatch.files,(file: KnowledgeFile) => {
         Column({space:5}) {
           Text((file.duplicate ? '重复，跳过 · ' : '待保存 · ') + file.name).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.ink)
-          Text(file.body.slice(0,140) + (file.body.length > 140 ? '…' : '')).fontSize(12).fontColor('#375749')
+          Text(this.importExcerpt(file)).fontSize(12).fontColor('#375749')
         }.alignItems(HorizontalAlign.Start).width('100%').padding(8).backgroundColor('#FFFFFF').borderRadius(8)
       })
       Row({space:8}) {
@@ -1419,7 +1437,7 @@ struct Index {
         if (hit.cue) { Text(hit.cue).fontSize(13).fontColor(this.ink) }
         Text(hit.excerpt).fontSize(14).fontColor(this.ink)
         Row({space:8}) {
-          Button(this.openNote === hit.note.id ? '收起正文' : '查看本机全文').fontSize(12).backgroundColor(this.green)
+          Button(this.openNote === hit.note.id ? '收起正文' : isLatexFile(hit.note.sourceFile ?? '') ? '查看 TeX 源码' : '查看本机全文').fontSize(12).backgroundColor(this.green)
             .onClick(() => { this.openNote = this.openNote === hit.note.id ? 0 : hit.note.id; })
           if (hit.label === '正文匹配') {
             Button('预填复习卡').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
