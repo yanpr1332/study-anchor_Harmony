@@ -51,6 +51,7 @@ async function harness(path, mocks) {
       if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
       if (name === './fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
+      if (name === './EmailKnowledge') return load('data/EmailKnowledge.ts');
       if (name === './HtmlKnowledge') return load('data/HtmlKnowledge.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
@@ -1022,4 +1023,37 @@ test('linked backup refuses missing, circular, duplicate and ambiguous reference
   assert.equal(target.tasks.length,1);assert.equal(target.tasks[0].prerequisiteIds,undefined);
   a.prerequisiteIds=[9999];assert.throws(()=>b.makeStudyBackup(w),/已不存在/);
   a.prerequisiteIds=[];assert.equal(b.makeStudyBackup(w).version,1);
+});
+
+
+test('EML imports folded UTF-8 text or the plain alternative, without metadata or links', async()=>{
+  const {prepareKnowledge}=await harness('data/KnowledgeBatch.ts',{});
+  const header='From: synthetic@example.invalid\r\nTo: private@example.invalid\r\nSubject: Not the note title\r\n';
+  const plain='Content-Type: text/plain;\r\n\tcharset="UTF-8"\r\n';
+  const a=prepareKnowledge('Notes.eml','.eml',header+plain+
+    'Content-Transfer-Encoding: quoted-printable\r\n\r\n=E8=AF=BE=E5=A0=82=\r\n Review https://example.invalid/x');
+  assert.deepEqual([a.name,a.body],['Notes.eml','课堂 Review [链接已省略]']);
+  const b=prepareKnowledge('Notes.eml','.eml',header+
+    'Content-Type: multipart/alternative; boundary="learn+safe"\r\n\r\n'+
+    'Ignored preamble\r\n--learn+safe\r\n'+plain+
+    'Content-Transfer-Encoding: base64\r\n\r\n6K++5aCC\r\n--learn+safe\r\n'+
+    'Content-Type: text/html\r\n\r\n<p>Ignored alternative</p>\r\n--learn+safe--\r\n');
+  assert.equal(b.body,'课堂');
+});
+
+test('EML fails closed for malformed encodings, missing boundaries, attachments or ambiguous bodies', async()=>{
+  const {localEmailKnowledge}=await harness('data/EmailKnowledge.ts',{});
+  const plain='Content-Type: text/plain; charset=UTF-8\n';
+  for (const raw of [
+    plain+'Content-Transfer-Encoding: base64\n\n/w==',
+    plain+'Content-Transfer-Encoding: quoted-printable\n\nMalformed=QQ',
+    plain+'Content-Disposition: attachment\n\nNot a body',
+    plain+'Content-Type: text/html\n\nAmbiguous',
+    plain+'\nNot seven-bit 日',
+    'Content-Type: text/plain; charset=gb18030\n\nUnsupported',
+    'Content-Type: text/html\n\nHTML only',
+    'Content-Type: multipart/alternative; boundary=a\n\n--a\n'+plain+'\nFirst',
+    'Content-Type: multipart/alternative; boundary=a\n\n--a\n'+plain+'\nFirst\n--a\n'+plain+'\nSecond\n--a--',
+    plain+'\n'+ 'a'.repeat(40001)
+  ]) assert.throws(()=>localEmailKnowledge(raw),/不支持/);
 });
