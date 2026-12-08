@@ -1,4 +1,6 @@
 import { knowledgeTranscript } from '../data/TranscriptBridge';
+import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
+import { saveBackupFile } from '../data/BackupFile';
 import { common } from '@kit.AbilityKit';
 import { SelectedText, selectText } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
@@ -21,6 +23,8 @@ struct Index {
   @State icsOpen: boolean = false;
   @State icsText: string = '';
   @State icsDraft: PortableEvent[] = [];
+  @State backupDraft: StudyBackup | null = null;
+  @State backupSummary: string = '';
   @State pickedKnowledge: SelectedText | null = null;
   @State openNote: number = 0;
   @State canvasToken: string = '';
@@ -92,6 +96,8 @@ struct Index {
     if (this.tab === 8) this.resetCanvas();
     this.pickedKnowledge = null;
     this.openNote = 0;
+    this.backupDraft = null;
+    this.backupSummary = '';
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -663,6 +669,75 @@ struct Index {
     }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString())
   }
 
+  async exportStudyData(): Promise<void> {
+    if (!this.ready || this.busy) return;
+    this.busy = true;
+    try {
+      const json = JSON.stringify(makeStudyBackup(this.data),null,2) + '\n';
+      const name = await saveBackupFile(this.getUIContext().getHostContext() as common.UIAbilityContext,json);
+      if (name) this.notice = '已导出 ' + name + '（未加密）。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '备份未完成，请重新导出。';
+    } finally { this.busy = false; }
+  }
+
+  async previewStudyData(): Promise<void> {
+    if (!this.ready || this.busy) return;
+    this.backupDraft = null;
+    this.backupSummary = '';
+    this.busy = true;
+    try {
+      const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,['.json'],BACKUP_BYTES);
+      if (!picked) return;
+      const draft = readStudyBackup(picked.text);
+      const plan = mergeStudyBackup(this.data,draft);
+      this.backupSummary = picked.name + ' · 待办 ' + draft.tasks.length + '、日历 ' + draft.events.length +
+        '、笔记 ' + draft.notes.length + '、复习卡 ' + draft.cards.length +
+        '。将新增 ' + plan.added + '，跳过已存在 ' + plan.skipped + '。';
+      this.backupDraft = draft;
+      this.notice = '请确认后再写入，现有记录不会被覆盖。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '无法读取备份，未导入。';
+    } finally { this.busy = false; }
+  }
+
+  async restoreStudyData(): Promise<void> {
+    const draft = this.backupDraft;
+    if (!draft || this.busy) return;
+    try {
+      const plan = mergeStudyBackup(this.data,draft);
+      if (plan.added === 0) {
+        this.notice = '没有新记录；原有数据未改变。';
+        this.backupDraft = null;
+        return;
+      }
+      if (await this.save(plan.data,'已新增 ' + plan.added + ' 条；保留现有记录。')) this.backupDraft = null;
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '恢复失败，未覆盖已有记录。';
+    }
+  }
+
+  @Builder backupPane() {
+    Text('本地学习数据备份').fontWeight(FontWeight.Bold).fontColor(this.ink)
+    Text('待办、日历、笔记、复习卡；不含账号凭据、积分和专注历史。导出文件未加密。')
+      .fontSize(13).fontColor('#375749')
+    Row({space:8}) {
+      Button('导出备份').backgroundColor(this.green).enabled(this.ready && !this.busy)
+        .onClick(() => { this.exportStudyData(); })
+      Button('选择备份').backgroundColor('#5D7667').enabled(this.ready && !this.busy)
+        .onClick(() => { this.previewStudyData(); })
+    }
+    if (this.backupDraft !== null) {
+      Text(this.backupSummary).fontColor(this.ink)
+      Row({space:8}) {
+        Button('确认合并恢复').backgroundColor(this.green).enabled(!this.busy)
+          .onClick(() => { this.restoreStudyData(); })
+        Button('取消').backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.backupDraft = null; this.backupSummary = ''; })
+      }
+    }
+  }
+
   @Builder home() {
     Column({space:12}) {
       Text('今天的学习').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.ink)
@@ -679,7 +754,7 @@ struct Index {
         ' 张 · 积分 ' + this.data.points).fontColor(this.ink)
       Button('查看待办').backgroundColor(this.green).onClick(() => { this.go(1); })
     }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor('#DFEDE3').borderRadius(16)
-    Text('本机离线工作区。未连接桌面数据、学校账号、团队或云端。').fontColor('#375749')
+    this.backupPane()
   }
 
   @Builder focus() {

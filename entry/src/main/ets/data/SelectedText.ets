@@ -9,7 +9,7 @@ export class SelectedText {
   text: string = '';
 }
 
-export async function selectText(context: common.UIAbilityContext, suffixes: string[]): Promise<SelectedText | null> {
+export async function selectText(context: common.UIAbilityContext, suffixes: string[], maxBytes: number = 524288): Promise<SelectedText | null> {
   const options = new picker.DocumentSelectOptions();
   options.maxSelectNumber = 1;
   options.fileSuffixFilters = suffixes;
@@ -24,8 +24,8 @@ export async function selectText(context: common.UIAbilityContext, suffixes: str
   const file = await fileIo.open(uri,fileIo.OpenMode.READ_ONLY);
   try {
     const info = await fileIo.stat(file.fd);
-    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 1 || info.size > 524288) {
-      throw Error('请选择不超过 512 KiB 的非空文本文件。');
+    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 1 || info.size > maxBytes) {
+      throw Error(maxBytes === 524288 ? '请选择不超过 512 KiB 的非空文本文件。' : '请选择不超过 4 MiB 的非空备份文件。');
     }
     const body = new Uint8Array(info.size);
     let offset: number = 0;

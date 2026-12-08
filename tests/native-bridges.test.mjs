@@ -186,3 +186,65 @@ test('stops a cycle or 8-page overflow without returning the partial collection'
   await assert.rejects(new limited.api.CanvasReadSession('synthetic-only').courses(),/8 页.*不完整/);
   assert.equal(limited.calls.length,9);
 });
+
+class FakeBackupItem {
+  id=0;title='';detail='';date='';done=false;checks=0;dueMinute=-1;eventStart=-1;eventDuration=0;
+  eventLocation='';eventUid='';sourceFile='';canvasKey='';priority='normal';status='todo';
+}
+class FakeBackupWorkspace {nextId=1;tasks=[];events=[];notes=[];cards=[];points=0;}
+async function backupHarness(){
+  return harness('data/StudyBackup.ts',{'./LocalStore':{
+    Item:FakeBackupItem,Workspace:FakeBackupWorkspace,validDay:s=>/^\d{4}-\d{2}-\d{2}$/.test(s),
+    cloneWorkspace:x=>JSON.parse(JSON.stringify(x))
+  }});
+}
+const studyFixture={
+  "format": "study-anchor-harmony-study-data",
+  "version": 1,
+  "tasks": [
+    {
+      "title": "SA Harmony Backup Synthetic",
+      "detail": "Only a synthetic restore fixture",
+      "date": "2026-12-08",
+      "done": false,
+      "checks": 0
+    }
+  ],
+  "events": [],
+  "notes": [
+    {
+      "title": "Backup text recovery test",
+      "detail": "Portable note imported from a real local JSON file.",
+      "date": "2026-12-08",
+      "sourceFile": "fixture.txt"
+    }
+  ],
+  "cards": []
+};
+test('round trips real record fields and merges with fresh IDs without changing the original',async()=>{
+ const api=await backupHarness();
+ const workspace=new FakeBackupWorkspace();workspace.points=12;workspace.nextId=9;
+ workspace.tasks.push(Object.assign(new FakeBackupItem(),{id:8,title:'Existing',detail:'Keep me',canvasKey:'1:2:3',token:'must-not-export'}));
+ const exported=JSON.stringify(api.makeStudyBackup(workspace));
+ assert.ok(!exported.includes('must-not-export')&&!exported.includes('points'));
+ assert.equal(api.readStudyBackup(exported).tasks[0].canvasKey,'1:2:3');
+ const draft=api.readStudyBackup(JSON.stringify(studyFixture));
+ const merged=api.mergeStudyBackup(workspace,draft);
+ assert.equal(workspace.tasks.length,1);
+ assert.equal(merged.added,2);
+ assert.equal(merged.data.tasks[1].id,9);
+ assert.equal(merged.data.points,12);
+ assert.equal(merged.data.tasks[0].detail,'Keep me');
+ assert.equal(api.mergeStudyBackup(merged.data,draft).added,0);
+});
+test('rejects incompatible version and malformed rows; a capacity failure leaves source unchanged',async()=>{
+ const api=await backupHarness();
+ assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,version:2})),/未导入/);
+ assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,notes:[{title:'bad',date:'2026-12-08',detail:'x',sourceFile:'../a'}]})),/未导入/);
+ const data=new FakeBackupWorkspace();
+ data.tasks=Array.from({length:300},(_,i)=>Object.assign(new FakeBackupItem(),{id:i+1,title:'Existing '+i}));
+ const draft=api.readStudyBackup(JSON.stringify(studyFixture));
+ assert.throws(()=>api.mergeStudyBackup(data,draft),/容量不足/);
+ assert.equal(data.tasks.length,300);
+ assert.equal(data.notes.length,0);
+});

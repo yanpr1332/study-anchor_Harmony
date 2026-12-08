@@ -59,3 +59,9 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 - 直接复制桌面 `timed-transcript.ts`（原始 blob `659075a5fa795e396cbea105d268953c8821a93f`）。运行副本只适配 UTF-8 编码 API。原有解析规则、时间码和纯文本转换不重写。
 - 系统选择 SRT/WebVTT 后保留有效段落的起止时间，按文件顺序呈现为一条可搜索的本机笔记。预览后才写入；单文件 512 KiB、正文 40000 字符，无静默截断。不含原音视频、自动转写或云同步。
 - PDF：DevEco SDK 能编译原生原型，但所选 Mate 90 Pro 模拟器的系统映像未声明 [PDF Kit 的 PDFService.Core 能力](https://developer.huawei.com/consumer/en/doc/harmonyos-references/pdf-arkts-pdfservice/)，未能验收提取，故不计入已迁移；扫描件 OCR 也未接入。
+
+## 0.7.0 学习数据备份
+
+鸿蒙工作台可通过系统保存对话框导出未加密的 JSON 学习数据；恢复先显示各类记录数，再由用户确认合并。已有项保留，备份与现有记录 ID 独立；容量不足、格式错误和未知版本均拒绝整批写入。支持待办、日历、笔记和复习卡（含现有截止日期、事件时段、笔记来源名和复习进度），不含账号令牌、积分、专注历史、附件或 SQLite 原件。备份不超过 4 MiB。不要把私有备份上传至公开位置。
+
+桌面 [local-backup.ts](https://github.com/yanpr1332/study-anchor/blob/43ecdcf66c3ef2581170a16e6e92ade71cdad242/src/main/local-backup.ts) 使用 Node SQLite 在线备份和多库校验清单，不能直接运行于鸿蒙；本版是鸿蒙学习数据交换格式，不读取桌面 SQLite 快照。
