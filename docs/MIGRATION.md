@@ -150,3 +150,7 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 ## 0.28.0 本机 EML 知识导入
 
 用系统文件选择器手动选取本机 `.eml`，预览后确认入库。只读取单一 `text/plain` 正文，或 `multipart/alternative` 中唯一的纯文本版本；支持 US-ASCII、UTF-8 与 7bit、8bit、Base64、quoted-printable。不会导入邮件头、HTML、附件或打开链接，外链在正文中省略。应用不登录邮箱或主动读取学校邮件。不支持的结构明确报错，整批不保存。格式边界参照 [RFC 5322](https://www.rfc-editor.org/rfc/rfc5322)、[RFC 2045](https://www.rfc-editor.org/rfc/rfc2045) 与 [RFC 2046](https://www.rfc-editor.org/rfc/rfc2046)。
+
+## 0.29.0 Canvas 课程公告
+
+从已授权、已选中的单门交大 Canvas 课程读取最近 30 天发布且可见的公告。只读固定官方入口，分页沿用同一课程和时段，正文经纯文本提取。选择一条预览后才可确认入知识库；保留课程与公告编号构成的来源，相同来源与正文不重复保存，已有版本不覆盖。不会请求评论、附件、其他课或外部链接；接口响应中多余字段不保存。授权链路以合成响应测试，未接真实账号。参见 [Canvas Announcements API](https://developerdocs.instructure.com/services/canvas/resources/announcements)。
