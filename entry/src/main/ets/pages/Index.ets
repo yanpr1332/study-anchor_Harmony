@@ -52,6 +52,7 @@ struct Index {
   @State noteImport: NoteShare | null = null;
   @State openNote: number = 0;
   @State searched: boolean = false;
+  @State knowledgeTypo: boolean = false;
   @State knowledgeHits: EvidenceHit[] = [];
   @State canvasToken: string = '';
   @State courses: CourseChoice[] = [];
@@ -156,7 +157,7 @@ struct Index {
       await this.store.save(next);
       this.data = next;
       this.refreshDeadlines(Date.now());
-      if (this.searched) this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query);
+      if (this.searched) this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query,this.knowledgeTypo);
       this.notice = message;
       return true;
     } catch (_error) {
@@ -1510,7 +1511,7 @@ struct Index {
 
   searchKnowledge(): void {
     this.openNote = 0;
-    this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query);
+    this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query,this.knowledgeTypo);
     this.searched = this.query.trim().length > 0;
   }
 
@@ -1753,6 +1754,14 @@ struct Index {
         if (this.query) {
           Button('清除搜索').backgroundColor('#5D7667').onClick(() => { this.clearEvidence(); })
         }
+      }
+      Button(this.knowledgeTypo?'容错搜索：开启':'容错搜索：关闭').fontSize(12).backgroundColor('#5D7667')
+        .enabled(!this.busy).onClick(()=>{
+          this.knowledgeTypo=!this.knowledgeTypo;
+          if (this.searched) this.searchKnowledge();
+        })
+      if (this.knowledgeTypo) {
+        Text('最多允许一处错字。建议单独标记，不能作为制卡原文。').fontSize(12).fontColor('#375749')
       }
     }
     if (this.tab === 4) {
