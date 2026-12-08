@@ -231,6 +231,7 @@ class FakeBackupItem {
 class FakeBackupWorkspace {nextId=1;tasks=[];events=[];notes=[];cards=[];points=0;}
 async function backupHarness(){
   return harness('data/StudyBackup.ts',{'./WorkspaceModel':{
+    CardEvidence:class {noteId=0;noteRevision=0;excerpt='';source='';cue='';},
     Item:FakeBackupItem,Workspace:FakeBackupWorkspace,validDay:s=>/^\d{4}-\d{2}-\d{2}$/.test(s),
     cloneWorkspace:x=>JSON.parse(JSON.stringify(x))
   }});
