@@ -1459,3 +1459,44 @@ test('month marks records only on the exact day, keeps counted statuses and leav
   assert.equal(rows.reduce((n,r)=>n+r.events+r.tasks,0),2);
   assert.equal(JSON.stringify(w),before);
 });
+
+test('calendar shows real focus only, not legacy, zero-length or impossible durations',async()=>{
+  const a=await harness('data/CalendarFocus.ts',{}),f=await harness('data/FocusBridge.ts',{}),
+    m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), t=m.newItem(w,'Synthetic linked task','-','2026-12-08');
+  w.tasks.push(t);const now=new Date(2026,11,8,10).getTime();
+  f.armFocus(w,1,t.id,now);f.settleFocus(w,now+60000,false);
+  f.armFocus(w,2,0,now+180000);f.pauseFocus(w,now+185000);f.resumeFocus(w,now+215000);
+  f.settleFocus(w,now+218000,true);
+  for(const type of ['legacy','zero','impossible','broken']){
+    const r=m.newItem(w,type,'','2026-12-08');
+    if(type!=='legacy')r.focusStartedAt=now;
+    r.focusEndedAt=type==='broken'?now-1000:now+36000;
+    r.focusOutcome='manual';r.focusElapsedSeconds=type==='zero'?0:type==='impossible'?37:5;
+    w.sessions.push(r);
+  }
+  const before=JSON.stringify(w), rows=a.calendarFocusForDay(w,'2026-12-08');
+  assert.deepEqual(Array.from(rows,r=>r.range),['10:00:00–10:01:00','10:03:00–10:03:38']);
+  assert.equal(rows[0].title,'Synthetic linked task');
+  assert.match(rows[0].summary,/已完成.*1 分 0 秒/);
+  assert.match(rows[1].summary,/提前结束.*0 分 8 秒/);
+  assert.equal(a.calendarFocusForDay(w,'2026-12-09').length,0);
+  assert.equal(a.calendarFocusForDay(w,'2026-02-30').length,0);
+  assert.equal(w.points,1);assert.equal(JSON.stringify(w),before);
+});
+test('cross-midnight recorded focus appears once per calendar day but effective duration is shown once',async()=>{
+  const a=await harness('data/CalendarFocus.ts',{}), f=await harness('data/FocusBridge.ts',{}),
+    wmod=await harness('data/WeekAgenda.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), start=new Date(2026,11,31,23,59,40).getTime();
+  f.armFocus(w,1,0,start);f.settleFocus(w,start+60000,false);
+  const before=a.calendarFocusForDay(w,'2026-12-31')[0],after=a.calendarFocusForDay(w,'2027-01-01')[0];
+  assert.equal(before.id,after.id);
+  assert.equal(before.range,'23:59:40–24:00:00');assert.equal(after.range,'00:00:00–00:00:40');
+  assert.match(before.summary,/跨日整段有效 1 分 0 秒/);
+  assert.doesNotMatch(after.summary,/1 分 0 秒/);
+  const week=wmod.weekAgenda(w,'2026-12-31');
+  assert.equal(week[3].focus.length,1);assert.equal(week[4].focus.length,1);
+  const jan=wmod.monthAgenda(w,'2027-01-01').flatMap(row=>row.cells);
+  assert.equal(jan.find(c=>c.day==='2027-01-01').focus,1);
+  assert.equal(w.events.length,0);assert.equal(w.points,1);
+});
