@@ -27,6 +27,8 @@ import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay,
 
 import { AgendaDay, MonthCell, MonthWeek, MONTH_WEEKDAYS, weekAgenda, monthAgenda, offsetCalendarMonth } from '../data/WeekAgenda';
 
+import { CalendarFocus, calendarFocusForDay } from '../data/CalendarFocus';
+
 @Entry
 @Component
 struct Index {
@@ -1763,7 +1765,7 @@ struct Index {
         Button(d.weekday+' '+d.day+(d.day===dayKey(new Date())?' · 今天':''))
           .fontSize(13).width('100%').backgroundColor(d.day===this.date?this.green:'#5D7667')
           .onClick(()=>{this.openAgendaDate(d.day,0);})
-        Text('日程 '+d.events.length+' · 截止待办 '+d.tasks.length).fontSize(13).fontColor(this.ink)
+        Text('日程 '+d.events.length+' · 截止待办 '+d.tasks.length+' · 实际专注 '+d.focus.length).fontSize(13).fontColor(this.ink)
         ForEach(d.events.slice(0,2),(event: Item)=>{
           Text((event.eventDuration===1440?'全天':event.eventStart>=0?eventTime(event.eventStart,event.eventDuration):'未定时间')
             +' · '+event.title).fontSize(13).fontColor(this.ink).maxLines(2)
@@ -1771,7 +1773,10 @@ struct Index {
         ForEach(d.tasks.slice(0,2),(task: Item)=>{
           Text('截止 · '+dueTimeLabel(task.dueMinute)+' · '+task.title).fontSize(13).fontColor(this.ink).maxLines(2)
         },(task: Item):string=>task.id+':'+task.title+':'+task.dueMinute)
-        if (d.events.length>2 || d.tasks.length>2) {
+        ForEach(d.focus.slice(0,1),(session: CalendarFocus)=>{
+          Text('专注 · '+session.range+' · '+session.title).fontSize(13).fontColor(this.ink).maxLines(2)
+        },(session: CalendarFocus):string=>session.id+':'+session.title+':'+session.range)
+        if (d.events.length>2 || d.tasks.length>2 || d.focus.length>1) {
           Text('更多记录请点日期查看').fontSize(12).fontColor('#375749')
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
@@ -1809,7 +1814,7 @@ struct Index {
       Row({space:3}) {
         ForEach(w.cells,(cell: MonthCell)=>{
           if (cell.day) {
-            Button(cell.label+(cell.events+cell.tasks>0?'·':'')).fontSize(14).layoutWeight(1).height(38)
+            Button(cell.label+(cell.events+cell.tasks+cell.focus>0?'·':'')).fontSize(14).layoutWeight(1).height(38)
               .padding(0).borderRadius(8)
               .backgroundColor(cell.day===this.date?this.green:cell.day===dayKey(new Date())?'#C6E4D2':'#FFFFFF')
               .fontColor(cell.day===this.date?'#FFFFFF':this.ink)
@@ -1817,10 +1822,10 @@ struct Index {
           } else {
             Text('').layoutWeight(1).height(38)
           }
-        },(cell: MonthCell,i: number): string=>cell.day+':'+i+':'+(cell.day===this.date)+':'+(cell.events+cell.tasks>0))
+        },(cell: MonthCell,i: number): string=>cell.day+':'+i+':'+(cell.day===this.date)+':'+(cell.events+cell.tasks+cell.focus>0))
       }.width('100%')
     },(w: MonthWeek):string=>this.calendarMonth+':'+w.index)
-    Text('· 有日程或截止待办；点击日期可查看和编辑').fontSize(13).fontColor('#375749')
+    Text('· 有日程、截止待办或实际专注；点日期查看').fontSize(13).fontColor('#375749')
   }
 
   @Builder records() {
@@ -1842,6 +1847,19 @@ struct Index {
     else { this.dayRecords() }
   }
 
+  @Builder calendarFocusPane(rows: CalendarFocus[]) {
+    if (rows.length>0) {
+      Column({space:6}) {
+        Text('实际专注 · '+rows.length+' 次').fontWeight(FontWeight.Bold).fontColor(this.ink)
+        Text('起止包含暂停，“有效”仅计算专注时间。').fontSize(12).fontColor('#375749')
+        ForEach(rows,(session: CalendarFocus)=>{
+          Text(session.range+' · '+session.title).fontSize(13).fontColor(this.ink)
+          Text(session.summary).fontSize(12).fontColor('#375749')
+        },(session: CalendarFocus):string=>session.id+':'+session.title+':'+session.range+':'+session.summary)
+      }.width('100%').padding(12).alignItems(HorizontalAlign.Start).backgroundColor('#FFFFFF').borderRadius(9)
+    }
+  }
+
   @Builder dayRecords() {
     if (this.tab === 2) {
       Row({space:8}) {
@@ -1849,6 +1867,7 @@ struct Index {
         Text(this.date).layoutWeight(1).textAlign(TextAlign.Center).fontColor(this.ink)
         Button('后一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(1); })
       }.width('100%')
+      this.calendarFocusPane(calendarFocusForDay(this.data,this.date))
       Row({space:8}) {
         Button('导出本机日历 ICS').fontSize(13).backgroundColor(this.green).enabled(this.ready && !this.busy)
           .onClick(() => { this.exportCalendar(); })
