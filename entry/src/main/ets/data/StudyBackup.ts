@@ -1,14 +1,23 @@
 import { CardEvidence, Item, Workspace, cloneWorkspace, validDay } from './WorkspaceModel';
 
+import { appendPrerequisite, MAX_TASK_DEPENDENCIES } from './TaskPrerequisites';
+
 const FORMAT = 'study-anchor-harmony-study-data';
 const VERSION = 1;
+const LINKED_VERSION = 2;
 const ROW_LIMIT = 300;
 export const BACKUP_BYTES = 4 * 1024 * 1024;
+
+export class BackupTaskLink {
+  task: number = 0;
+  prerequisite: number = 0;
+}
 
 export class StudyBackup {
   format: string = FORMAT;
   version: number = VERSION;
   tasks: Item[] = [];
+  taskLinks?: BackupTaskLink[];
   events: Item[] = [];
   notes: Item[] = [];
   cards: Item[] = [];
@@ -18,6 +27,8 @@ export class BackupMerge {
   data: Workspace = new Workspace();
   added: number = 0;
   skipped: number = 0;
+  linksAdded: number = 0;
+  linksKept: number = 0;
 }
 
 function invalid(): Error { return Error('不是有效的 Study Anchor 鸿蒙学习数据备份，未导入。'); }
@@ -90,9 +101,59 @@ function rows(values: unknown, kind: string): Item[] {
   return values.map((value:unknown): Item => row(value,kind));
 }
 
+function graphError(): Error { return Error('待办依赖缺失、重复或形成循环，未写入任何记录。'); }
+
+function validateLinks(input: unknown, tasks: Item[]): BackupTaskLink[] {
+  if(!Array.isArray(input)||input.length>tasks.length*MAX_TASK_DEPENDENCIES) throw graphError();
+  const seen=new Set<string>();
+  const graph: number[][]=tasks.map((_task:Item):number[]=>[]);
+  const indegree: number[]=tasks.map(()=>0);
+  const keys=tasks.map(t=>key(t,'tasks'));
+  const counts=new Map<string,number>();
+  for(const k of keys) counts.set(k,(counts.get(k)??0)+1);
+  const links: BackupTaskLink[]=[];
+  for(const value of input) {
+    const r=object(value);
+    if(Object.keys(r).sort().join(',')!=='prerequisite,task') throw graphError();
+    const task=num(r.task,0,tasks.length-1), parent=num(r.prerequisite,0,tasks.length-1);
+    const id=task.toString()+':'+parent.toString();
+    if(task===parent || seen.has(id) || counts.get(keys[task])!==1 || counts.get(keys[parent])!==1 ||
+       indegree[task]>=MAX_TASK_DEPENDENCIES) throw graphError();
+    seen.add(id);
+    graph[parent].push(task);
+    indegree[task]++;
+    const link=new BackupTaskLink();link.task=task;link.prerequisite=parent;
+    links.push(link);
+  }
+  const ready: number[]=[];
+  for(let i=0;i<indegree.length;i++) if(indegree[i]===0) ready.push(i);
+  for(let i=0;i<ready.length;i++) {
+    for(const child of graph[ready[i]]) if(--indegree[child]===0) ready.push(child);
+  }
+  if(ready.length!==tasks.length) throw graphError();
+  return links;
+}
+
+function exportLinks(tasks: Item[], portable: Item[]): BackupTaskLink[] {
+  const ids=new Map<number,number>();
+  const links: BackupTaskLink[]=[];
+  tasks.forEach((t:Item,i:number)=>{ids.set(t.id,i);});
+  if(ids.size!==tasks.length) throw graphError();
+  tasks.forEach((t:Item,i:number)=>{
+    for(const id of t.prerequisiteIds??[]) {
+      const j=ids.get(id);
+      if(j===undefined) throw Error('有待办的前置项已不存在。请先移除失效依赖，再备份。');
+      const link=new BackupTaskLink();link.task=i;link.prerequisite=j;links.push(link);
+    }
+  });
+  return validateLinks(links,portable);
+}
+
 export function makeStudyBackup(data: Workspace): StudyBackup {
   const out = new StudyBackup();
   out.tasks = rows(data.tasks,'tasks');
+  const links=exportLinks(data.tasks,out.tasks);
+  if(links.length){out.version=LINKED_VERSION;out.taskLinks=links;}
   out.events = rows(data.events,'events');
   out.notes = rows(data.notes,'notes');
   out.cards = rows(data.cards,'cards');
@@ -103,9 +164,11 @@ export function readStudyBackup(raw: string): StudyBackup {
   let parsed: unknown;
   try { parsed = JSON.parse(raw) as unknown; } catch (_error) { throw invalid(); }
   const obj = object(parsed);
-  if (obj.format !== FORMAT || obj.version !== VERSION) throw invalid();
+  if (obj.format !== FORMAT || (obj.version !== VERSION && obj.version !== LINKED_VERSION) ||
+      (obj.version === VERSION && obj.taskLinks !== undefined)) throw invalid();
   const out = new StudyBackup();
   out.tasks = rows(obj.tasks,'tasks');
+  if(obj.version===LINKED_VERSION){out.version=LINKED_VERSION;out.taskLinks=validateLinks(obj.taskLinks,out.tasks);}
   out.events = rows(obj.events,'events');
   out.notes = rows(obj.notes,'notes');
   out.cards = rows(obj.cards,'cards');
@@ -136,10 +199,57 @@ function append(result: BackupMerge, existing: Item[], draft: Item[], kind: stri
   }
 }
 
+function restoreLinks(result: BackupMerge, original: Workspace, draft: StudyBackup): void {
+  if(draft.version===VERSION && draft.taskLinks===undefined) return;
+  if(draft.version!==LINKED_VERSION) throw invalid();
+  const links=validateLinks(draft.taskLinks,draft.tasks);
+  if(!links.length) return;
+  const assets=new Map<string,Item[]>();
+  for(const item of result.data.tasks) {
+    const id=key(item,'tasks');
+    const list=assets.get(id)??[];
+    list.push(item);assets.set(id,list);
+  }
+  const saved=new Set<number>(original.tasks.map(t=>t.id));
+  const resolvedByIndex=new Map<number,Item>();
+  for(const edge of links) {
+    for(const i of [edge.task,edge.prerequisite]) {
+      if(resolvedByIndex.has(i)) continue;
+      const source=draft.tasks[i];
+      const candidates=assets.get(key(source,'tasks'))??[];
+      if(candidates.length!==1 || JSON.stringify(row(candidates[0],'tasks'))!==JSON.stringify(row(source,'tasks')))
+        throw Error('本机待办与备份不一致或无法唯一匹配，未恢复任何内容。');
+      resolvedByIndex.set(i,candidates[0]);
+    }
+  }
+  const proposed=new Map<number,number[]>();
+  for(const edge of links) {
+    const task=resolvedByIndex.get(edge.task), prerequisite=resolvedByIndex.get(edge.prerequisite);
+    if(!task||!prerequisite) throw graphError();
+    const values=proposed.get(task.id)??[];
+    values.push(prerequisite.id);proposed.set(task.id,values);
+  }
+  for(const task of result.data.tasks) {
+    const linksForTask=proposed.get(task.id);
+    if(!linksForTask) continue;
+    if(saved.has(task.id)) {
+      const local=task.prerequisiteIds??[];
+      if(local.length!==linksForTask.length||linksForTask.some(id=>!local.includes(id))) {
+        throw Error('已有待办的前置关系与备份不同；未覆盖或写入任何内容。');
+      }
+      result.linksKept+=linksForTask.length;
+      continue;
+    }
+    for(const id of linksForTask) task.prerequisiteIds=appendPrerequisite(result.data.tasks,task.id,task.prerequisiteIds??[],id);
+    result.linksAdded+=linksForTask.length;
+  }
+}
+
 export function mergeStudyBackup(data: Workspace, draft: StudyBackup): BackupMerge {
   const result = new BackupMerge();
   result.data = cloneWorkspace(data);
   append(result,result.data.tasks,draft.tasks,'tasks');
+  restoreLinks(result,data,draft);
   append(result,result.data.events,draft.events,'events');
   append(result,result.data.notes,draft.notes,'notes');
   append(result,result.data.cards,draft.cards,'cards');

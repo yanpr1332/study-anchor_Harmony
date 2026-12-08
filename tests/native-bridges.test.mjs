@@ -986,3 +986,39 @@ test('card evidence history is bounded and not mixed into exported note IDs',asy
   assert.equal(backup.cards[0].cardEvidence.noteId,0);
   assert.equal(backup.cards[0].evidenceArchives,undefined);
 });
+
+test('v2 backup restores prerequisites to fresh local IDs, preserves other rows and is idempotent',async()=>{
+  const b=await harness('data/StudyBackup.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();w.nextId=40;
+  const a=m.newItem(w,'Dependent','Fixture',''),p=m.newItem(w,'Prerequisite','Fixture','');
+  a.prerequisiteIds=[p.id];w.tasks.push(a,p);
+  const wire=b.makeStudyBackup(w);
+  assert.equal(wire.version,2);assert.equal(wire.taskLinks[0].task,0);assert.equal(wire.taskLinks[0].prerequisite,1);
+  assert.equal(wire.tasks[0].id,0);assert.equal(wire.tasks[0].prerequisiteIds,undefined);
+  const restored=b.readStudyBackup(JSON.stringify(wire)),target=new m.Workspace();
+  target.nextId=400;target.tasks.push(m.newItem(target,'Existing','Keep me',''));
+  const plan=b.mergeStudyBackup(target,restored);
+  assert.equal(plan.linksAdded,1);assert.equal(plan.data.tasks[0].id,400);
+  assert.equal(plan.data.tasks[1].prerequisiteIds[0],plan.data.tasks[2].id);
+  assert.equal(target.tasks.length,1);assert.equal(plan.data.tasks.length,3);
+  const again=b.mergeStudyBackup(plan.data,restored);
+  assert.equal(again.added,0);assert.equal(again.linksAdded,0);assert.equal(again.linksKept,1);
+});
+
+test('linked backup refuses missing, circular, duplicate and ambiguous references with no overwrite',async()=>{
+  const b=await harness('data/StudyBackup.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();const a=m.newItem(w,'X','One',''),p=m.newItem(w,'X','Two','');
+  w.tasks.push(a,p);a.prerequisiteIds=[p.id];
+  const json=JSON.parse(JSON.stringify(b.makeStudyBackup(w)));
+  for(const edges of [[{task:0,prerequisite:2}],[{task:0,prerequisite:0}],
+        [{task:0,prerequisite:1},{task:1,prerequisite:0}],
+        [{task:0,prerequisite:1},{task:0,prerequisite:1}]]){
+    assert.throws(()=>b.readStudyBackup(JSON.stringify({...json,taskLinks:edges})),/备份|待办依赖/);
+  }
+  assert.throws(()=>b.readStudyBackup(JSON.stringify({...json,tasks:[json.tasks[0],json.tasks[0]]})),/待办依赖/);
+  const target=new m.Workspace();target.tasks.push(m.newItem(target,'X','One',''));
+  assert.throws(()=>b.mergeStudyBackup(target,b.readStudyBackup(JSON.stringify(json))),/前置关系与备份不同/);
+  assert.equal(target.tasks.length,1);assert.equal(target.tasks[0].prerequisiteIds,undefined);
+  a.prerequisiteIds=[9999];assert.throws(()=>b.makeStudyBackup(w),/已不存在/);
+  a.prerequisiteIds=[];assert.equal(b.makeStudyBackup(w).version,1);
+});

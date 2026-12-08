@@ -1411,7 +1411,8 @@ struct Index {
       const plan = mergeStudyBackup(this.data,draft);
       this.backupSummary = picked.name + ' · 待办 ' + draft.tasks.length + '、日历 ' + draft.events.length +
         '、笔记 ' + draft.notes.length + '、复习卡 ' + draft.cards.length +
-        '。将新增 ' + plan.added + '，跳过已存在 ' + plan.skipped + '。';
+        '。将新增 ' + plan.added + '，跳过已存在 ' + plan.skipped + '。' +
+        (draft.taskLinks ? ' 前置关系：新增 '+plan.linksAdded+'，保留已有 '+plan.linksKept+'。' : '');
       this.backupDraft = draft;
       this.notice = '请确认后再写入，现有记录不会被覆盖。';
     } catch (error) {
@@ -1429,7 +1430,8 @@ struct Index {
         this.backupDraft = null;
         return;
       }
-      if (await this.save(plan.data,'已新增 ' + plan.added + ' 条；保留现有记录。')) this.backupDraft = null;
+      if (await this.save(plan.data,'已新增 ' + plan.added + ' 条；保留现有记录。' +
+        (plan.linksAdded ? ' 恢复 '+plan.linksAdded+' 条前置关系。' : ''))) this.backupDraft = null;
     } catch (error) {
       this.notice = error instanceof Error ? error.message : '恢复失败，未覆盖已有记录。';
     }
