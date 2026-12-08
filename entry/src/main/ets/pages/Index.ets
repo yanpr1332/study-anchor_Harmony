@@ -1383,7 +1383,7 @@ struct Index {
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
     ForEach(this.shown(), (item: Item) => {
       this.row(item)
-    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString() + ':' + item.status + ':' + item.priority)
+    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString() + ':' + item.status + ':' + item.priority + ':' + reviewRevision(item).toString())
     }
   }
 
