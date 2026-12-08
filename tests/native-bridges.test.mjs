@@ -277,7 +277,8 @@ test('round trips real record fields and merges with fresh IDs without changing 
 });
 test('rejects incompatible version and malformed rows; a capacity failure leaves source unchanged',async()=>{
  const api=await backupHarness();
- assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,version:2})),/未导入/);
+ assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,version:99})),/未导入/);
+ assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,version:2})),/待办依赖/);
  assert.throws(()=>api.readStudyBackup(JSON.stringify({...studyFixture,notes:[{title:'bad',date:'2026-12-08',detail:'x',sourceFile:'../a'}]})),/未导入/);
  const data=new FakeBackupWorkspace();
  data.tasks=Array.from({length:300},(_,i)=>Object.assign(new FakeBackupItem(),{id:i+1,title:'Existing '+i}));
