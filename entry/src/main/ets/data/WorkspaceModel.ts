@@ -68,6 +68,7 @@ export class Workspace {
   sessions: Item[] = [];
   rewards: Item[] = [];
   rewardCatalog?: RewardOffer[];
+  planUndo?: Item[];
   focusEnd: number = 0;
   focusMinutes: number = 0;
   focusPausedAt?: number;
