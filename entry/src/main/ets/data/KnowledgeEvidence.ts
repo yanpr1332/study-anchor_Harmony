@@ -1,11 +1,15 @@
 import { isLatexFile, latexLineWithoutComment, localLatexReading } from './LatexKnowledge';
-import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
+import { fuzzySubstringMatch, normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
 import { transcriptEvidenceRange, transcriptCueHeader } from '../vendor/desktop/timed-transcript';
 import type { Item } from './WorkspaceModel';
 
 const MAX_QUERY = 100;
 const EXCERPT = 250;
 export const MAX_VISIBLE_HITS = 50;
+const APPROX_NOTES = 60;
+const APPROX_DOC_CHARS = 1800;
+const APPROX_RESULTS = 12;
+const APPROX_CHAR_BUDGET = 36000;
 
 export class EvidenceHit {
   note: Item;
@@ -62,7 +66,48 @@ function windowMatch(body: string, phrase: string, query: string): string {
   return '';
 }
 
-export function findKnowledgeEvidence(notes: Item[], input: string): EvidenceHit[] {
+class ApproxBudget {
+  remaining: number = APPROX_CHAR_BUDGET;
+}
+
+function approxSegment(text: string, query: string, budget: ApproxBudget): string {
+  for (let offset=0;offset<text.length&&budget.remaining>0;offset+=160) {
+    const start=offset>0 && /[\udc00-\udfff]/.test(text.charAt(offset)) ? offset+1 : offset;
+    let end=Math.min(text.length,start+EXCERPT,start+budget.remaining);
+    if (end<text.length&&/[\ud800-\udbff]/.test(text.charAt(end-1))) end--;
+    if (end<=start) break;
+    const raw=text.slice(start,end);
+    budget.remaining-=raw.length;
+    if (fuzzySubstringMatch(query,raw,1)?.distance===1) return (start?'…':'')+raw+(end<text.length?'…':'');
+    if (end===text.length) break;
+  }
+  return '';
+}
+
+function approximateKnowledge(note: Item, query: string, budget: ApproxBudget): EvidenceHit | null {
+  const hit=new EvidenceHit(note);
+  hit.label='容错建议';
+  if (/\.(?:srt|vtt)$/i.test(note.sourceFile??'')) {
+    // Never match against a cue's header, nor join different caption bodies.
+    const input=note.detail.slice(0,APPROX_DOC_CHARS);
+    for (const segment of input.split(/\n\n+/)) {
+      const timing=transcriptEvidenceRange(segment);
+      const first=segment.indexOf('\n');
+      if (!timing||first<0) continue;
+      hit.excerpt=approxSegment(segment.slice(first+1),query,budget);
+      if (hit.excerpt) {hit.cue=transcriptCueHeader(timing);return hit;}
+    }
+  } else if (!isLatexFile(note.sourceFile??'')) {
+    // TeX remains exact-only for body search; approximations must expose
+    // an original slice rather than a transformed, guessed offset.
+    hit.excerpt=approxSegment(note.detail.slice(0,APPROX_DOC_CHARS),query,budget);
+    if (hit.excerpt) return hit;
+  }
+  hit.excerpt=approxSegment(note.title,query,budget) || approxSegment(note.sourceFile??'',query,budget);
+  return hit.excerpt ? hit : null;
+}
+
+export function findKnowledgeEvidence(notes: Item[], input: string, allowTypo: boolean = false): EvidenceHit[] {
   const phrase = input.trim().slice(0,MAX_QUERY);
   const query = normalizeFuzzy(phrase);
   if (!query) return [];
@@ -93,6 +138,21 @@ export function findKnowledgeEvidence(notes: Item[], input: string): EvidenceHit
     else if (normalizeFuzzy(note.sourceWeb ?? '').includes(query)) { hit.excerpt = note.sourceWeb; hit.label = '来源匹配'; }
     else continue;
     results.push(hit);
+  }
+  const querySize=Array.from(query).length;
+  if (!allowTypo || querySize<4 || querySize>60 || results.length>=MAX_VISIBLE_HITS) return results;
+  const exactIds=new Set<number>(results.map(hit=>hit.note.id));
+  const budget=new ApproxBudget();
+  let added=0;
+  // Exact results always come first; approximations have a hard work budget.
+  for (const note of notes.slice(0,APPROX_NOTES)) {
+    if (budget.remaining<=0 || added===APPROX_RESULTS || results.length>=MAX_VISIBLE_HITS) break;
+    if (exactIds.has(note.id)) continue;
+    const found=approximateKnowledge(note,query,budget);
+    if (!found) continue;
+    results.push(found);
+    exactIds.add(note.id);
+    added++;
   }
   return results;
 }
