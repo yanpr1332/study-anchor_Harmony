@@ -276,3 +276,36 @@ test('uses precise local deadlines, excludes completed tasks and never guesses a
  assert.match(due[2].label,/15 分钟/);
  assert.match(due[3].label,/未设时间/);
 });
+
+async function icsPlanHarness(){
+  return harness('data/CalendarImportPlan.ts',{'./WorkspaceModel':{
+    Item:FakeBackupItem,Workspace:FakeBackupWorkspace,cloneWorkspace:x=>JSON.parse(JSON.stringify(x)),
+    newItem:(data,title,detail,date)=>Object.assign(new FakeBackupItem(),{id:data.nextId++,title,detail,date})
+  }});
+}
+test('isolates calendar duplicates, new records and conflicts; only copies when explicitly selected',async()=>{
+  const api=await icsPlanHarness();
+  const data=Object.assign(new FakeBackupWorkspace(),{events:[Object.assign(new FakeBackupItem(),
+    {id:8,title:'Original',date:'2026-12-08',eventStart:540,eventDuration:60,eventUid:'source1'})],nextId:9});
+  const changed={uid:'source1',replaces:'',series:'',day:'2026-12-08',start:660,duration:60,title:'Changed',location:'',notes:''};
+  const extra={...changed,uid:'source2',title:'New'};
+  const review=api.compareCalendar(data.events,[changed,extra]);
+  assert.equal(review.map(r=>r.kind).join(','),'conflict,new');
+  const safe=api.applyCalendar(data,review,[]);
+  assert.equal(safe.added,1);
+  assert.equal(safe.data.events[0].title,'Original');
+  const copied=api.applyCalendar(data,review,['source1']);
+  assert.equal(copied.copies,1);
+  assert.equal(copied.data.events[1].eventUid,'');
+  assert.equal(api.compareCalendar(copied.data.events,[changed])[0].kind,'duplicate');
+  const series={...changed,uid:'source1#20261208',series:'source1'};
+  assert.equal(api.compareCalendar(data.events,[series])[0].canCopy,false);
+  data.events[0].title='Edited after preview';
+  assert.throws(()=>api.applyCalendar(data,review,[]),/重新预览/);
+});
+test('rejects cancellation invitations and folded cancellation properties',async()=>{
+  const api=await icsPlanHarness();
+  assert.throws(()=>api.ensureNoCalendarCancellation('BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nEND:VCALENDAR'),/取消指令/);
+  assert.throws(()=>api.ensureNoCalendarCancellation('STATUS:CAN\r\n CELLED'),/取消指令/);
+  api.ensureNoCalendarCancellation('DESCRIPTION:STATUS:CANCELLED');
+});

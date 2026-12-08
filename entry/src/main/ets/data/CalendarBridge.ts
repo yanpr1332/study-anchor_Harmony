@@ -1,4 +1,5 @@
 import { parseICS } from '../vendor/desktop/ics-calendar';
+import { ensureNoCalendarCancellation } from './CalendarImportPlan';
 import { minuteString } from '../vendor/desktop/planning-model';
 
 export class PortableEvent {
@@ -10,9 +11,11 @@ export class PortableEvent {
   notes: string = '';
   uid: string = '';
   replaces: string = '';
+  series: string = '';
 }
 
 export function readCalendar(text: string): PortableEvent[] {
+  ensureNoCalendarCancellation(text);
   return parseICS(text.replace(/^\uFEFF/, '')).map((event): PortableEvent => {
     const draft = new PortableEvent();
     draft.title = event.title;
@@ -23,6 +26,7 @@ export function readCalendar(text: string): PortableEvent[] {
     draft.notes = event.details?.notes ?? '';
     draft.uid = event.sourceUid ?? '';
     draft.replaces = event.icsReplacementOf ?? '';
+    draft.series = event.seriesKey ?? '';
     return draft;
   });
 }

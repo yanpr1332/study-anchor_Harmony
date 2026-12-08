@@ -2,11 +2,12 @@ import { knowledgeTranscript } from '../data/TranscriptBridge';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
 import { saveBackupFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
+import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { common } from '@kit.AbilityKit';
 import { SelectedText, selectText } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
-import { PortableEvent, readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
+import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
 import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
@@ -23,7 +24,8 @@ struct Index {
   @State notes: string = '';
   @State icsOpen: boolean = false;
   @State icsText: string = '';
-  @State icsDraft: PortableEvent[] = [];
+  @State icsDraft: CalendarComparison[] = [];
+  @State icsCopies: string[] = [];
   @State backupDraft: StudyBackup | null = null;
   @State backupSummary: string = '';
   @State dueItems: DueItem[] = [];
@@ -103,6 +105,8 @@ struct Index {
     this.openNote = 0;
     this.backupDraft = null;
     this.backupSummary = '';
+    this.icsDraft = [];
+    this.icsCopies = [];
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -297,49 +301,42 @@ struct Index {
 
   previewICS(): void {
     this.icsDraft = [];
+    this.icsCopies = [];
     try {
-      this.icsDraft = readCalendar(this.icsText);
-      this.notice = '已解析 ' + this.icsDraft.length + ' 段日程，确认后才写入。';
+      this.icsDraft = compareCalendar(this.data.events,readCalendar(this.icsText));
+      this.notice = this.icsSummary();
     } catch (error) {
       this.notice = error instanceof Error ? error.message : '日历文本不受支持，未导入。';
     }
   }
 
+  icsSummary(): string {
+    return '新增 ' + this.icsDraft.filter((d: CalendarComparison): boolean => d.kind === 'new').length +
+      ' · 重复 ' + this.icsDraft.filter((d: CalendarComparison): boolean => d.kind === 'duplicate').length +
+      ' · 冲突 ' + this.icsDraft.filter((d: CalendarComparison): boolean => d.kind === 'conflict').length;
+  }
+
+  toggleICSCopy(uid: string): void {
+    this.icsCopies = this.icsCopies.includes(uid) ?
+      this.icsCopies.filter((value: string): boolean => value !== uid) : this.icsCopies.concat([uid]);
+  }
+
   async importICS(): Promise<void> {
-    if (this.icsDraft.length === 0) return;
-    const next = cloneWorkspace(this.data);
-    let added: number = 0;
-    let repeated: number = 0;
-    let conflicts: number = 0;
-    let first: string = '';
-    for (const draft of this.icsDraft) {
-      const same = next.events.find((item: Item): boolean =>
-        item.date === draft.day && item.eventStart === draft.start &&
-        item.eventDuration === draft.duration && item.title === draft.title &&
-        (item.eventLocation ?? '') === draft.location && item.detail === draft.notes &&
-        (!item.eventUid || !draft.uid || item.eventUid === draft.uid));
-      if (same) { repeated++; continue; }
-      const occupied = next.events.some((item: Item): boolean =>
-        !!item.eventUid && (item.eventUid === draft.uid || item.eventUid === draft.replaces));
-      if (occupied) { conflicts++; continue; }
-      const row = newItem(next,draft.title,draft.notes,draft.day);
-      row.eventStart = draft.start;
-      row.eventDuration = draft.duration;
-      row.eventLocation = draft.location;
-      row.eventUid = draft.uid;
-      next.events.push(row);
-      if (!first || draft.day < first) first = draft.day;
-      added++;
-    }
-    if (next.events.length > 300) { this.notice = '日历空间不足，未导入任何记录。'; return; }
-    const result = '新增 ' + added + ' · 重复 ' + repeated + ' · 冲突保留 ' + conflicts;
-    if (added === 0) { this.notice = result; return; }
-    if (await this.save(next,result)) {
-      this.icsDraft = [];
-      this.icsText = '';
-      this.icsOpen = false;
-      this.date = first;
-      this.clearForm();
+    if (this.icsDraft.length === 0 || this.busy) return;
+    try {
+      const out = applyCalendar(this.data,this.icsDraft,this.icsCopies);
+      if (out.added === 0) { this.notice = '没有选择可新增的日程，旧记录未改动。'; return; }
+      const result = '新增 ' + out.added + '（独立副本 ' + out.copies + '），旧记录未改动。';
+      if (await this.save(out.data,result)) {
+        this.icsDraft = [];
+        this.icsCopies = [];
+        this.icsText = '';
+        this.icsOpen = false;
+        this.date = out.first;
+        this.clearForm();
+      }
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '日历写入失败，旧记录未改动。';
     }
   }
 
@@ -616,21 +613,42 @@ struct Index {
       .onClick(() => { this.icsOpen = !this.icsOpen; })
     if (this.icsOpen) {
       Button('选择 .ics 文件').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
-      Text('粘贴 ICS 文本，最多 120000 字符。只新增，不覆盖或删除已存事件。').fontSize(13).fontColor('#375749')
+      Text('粘贴 ICS 文本，最多 120000 字符。先核对新增、重复和冲突；默认保留旧记录，不处理取消指令。').fontSize(13).fontColor('#375749')
       TextArea({placeholder:'粘贴 ICS', text:this.icsText}).height(90).maxLength(120000)
-        .onChange((s:string) => { this.icsText = s; this.icsDraft = []; })
+        .onChange((s:string) => { this.icsText = s; this.icsDraft = []; this.icsCopies = []; })
       Row({space:8}) {
         Button('填入测试日程').backgroundColor('#5D7667').onClick(() => {
           this.icsText = sampleCalendar(validDay(this.date) ? this.date : dayKey(new Date()));
           this.icsDraft = [];
+          this.icsCopies = [];
         })
         Button('预览').backgroundColor(this.green).onClick(() => { this.previewICS(); })
       }
-      ForEach(this.icsDraft.slice(0,8), (row: PortableEvent) => {
-        Text(row.day + ' · ' + eventTime(row.start,row.duration) + ' · ' + row.title).fontSize(13).fontColor(this.ink)
-      })
+      ForEach(this.icsDraft, (row: CalendarComparison) => {
+        Column({space:5}) {
+          Text((row.kind === 'new' ? '新增' : row.kind === 'duplicate' ? '重复，跳过' : '冲突，保留旧记录') +
+            ' · ' + row.entry.title).fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.ink)
+          Text('文件：' + row.entry.day + ' ' + eventTime(row.entry.start,row.entry.duration) +
+            (row.entry.location ? ' · ' + row.entry.location : '')).fontSize(13).fontColor(this.ink)
+          if (row.kind === 'conflict' && row.existing !== null) {
+            Text('本机：' + row.existing.title + ' · ' + row.existing.date + ' ' +
+              (row.existing.eventStart >= 0 ? eventTime(row.existing.eventStart,row.existing.eventDuration) : '未设时段') +
+              (row.existing.eventLocation ? ' · ' + row.existing.eventLocation : '')).fontSize(13).fontColor(this.ink)
+            if (row.entry.notes !== row.existing.detail) {
+              Text('本机备注：' + (row.existing.detail || '无') + '\n文件备注：' + (row.entry.notes || '无'))
+                .fontSize(12).fontColor('#375749')
+            }
+            if (row.canCopy) {
+              Button(this.icsCopies.includes(row.entry.uid) ? '撤销另存选择' : '选择另存独立副本')
+                .fontSize(12).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.toggleICSCopy(row.entry.uid); })
+            } else {
+              Text('重复系列或来源不明确，不自动处理。').fontSize(12).fontColor('#375749')
+            }
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor('#FFFFFF').borderRadius(8)
+      }, (row: CalendarComparison): string => row.entry.uid)
       if (this.icsDraft.length > 0) {
-        Button('确认导入 ' + this.icsDraft.length + ' 段').backgroundColor(this.green).enabled(!this.busy)
+        Button('确认新增与所选副本').backgroundColor(this.green).enabled(!this.busy)
           .onClick(() => { this.importICS(); })
       }
     }
