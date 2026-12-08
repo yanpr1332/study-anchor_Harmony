@@ -1,5 +1,5 @@
 import { NoteShare, NoteShareSnapshot, NOTE_SHARE_MAX_BYTES, previewNoteShare, makeNoteShare, readNoteShare, sameSharedNote, mergeSharedNote } from '../data/NoteShare';
-import { FixedCourseInput, FixedCourseCandidate, previewFixedCourse, applyFixedCourse } from '../data/FixedCourse';
+import { FixedCourseInput, FixedCourseCandidate, FixedCourseMove, canMoveFixedSeries, previewFixedCourse, applyFixedCourse, previewFixedCourseMove, applyFixedCourseMove } from '../data/FixedCourse';
 import { isLatexFile, localLatexReading } from '../data/LatexKnowledge';
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
@@ -87,6 +87,12 @@ struct Index {
   @State reviewTarget: number = 0;
   @State reviewDate: string = '';
   private reviewExpected: number = 0;
+  @State fixedMoveId: number = 0;
+  @State fixedMoveTitle: string = '';
+  @State fixedMoveScope: string = 'one';
+  @State fixedDayDelta: number = 0;
+  @State fixedMinuteDelta: number = 0;
+  @State fixedMoveDraft: FixedCourseMove[] = [];
   @State fixedOpen: boolean = false;
   @State fixedTitle: string = '';
   @State fixedDay: string = '';
@@ -176,6 +182,8 @@ struct Index {
     this.planUndoDraft = [];
     this.fixedDraft = [];
     this.fixedOpen = false;
+    this.fixedMoveId = 0;
+    this.fixedMoveDraft = [];
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -1053,6 +1061,10 @@ struct Index {
         Text(this.noteText(item))
           .fontSize(14).fontColor('#375749')
       }
+      if (this.tab === 2 && canMoveFixedSeries(item)) {
+        Button('调整固定课程时间').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(()=>{this.startFixedMove(item);})
+      }
       if (this.tab === 3 && item.sourceFile) { Text('原文件：' + item.sourceFile).fontSize(12).fontColor('#375749') }
       if (this.tab === 3 && item.sourceWeb) { Text('课程来源：' + item.sourceWeb).fontSize(12).fontColor('#375749') }
       if (this.tab === 2 && (item.eventStart ?? -1) >= 0) {
@@ -1544,6 +1556,86 @@ struct Index {
     }, (hit: EvidenceHit): string => hit.note.id.toString() + ':' + hit.label + ':' + hit.excerpt + ':' + hit.cue)
   }
 
+  startFixedMove(item:Item): void {
+    if (this.busy || this.tab!==2 || !canMoveFixedSeries(item)) return;
+    this.fixedMoveId=item.id;
+    this.fixedMoveTitle=item.title;
+    this.fixedMoveScope='one';
+    this.fixedDayDelta=0;
+    this.fixedMinuteDelta=0;
+    this.fixedMoveDraft=[];
+    this.fixedOpen=false;
+    this.icsOpen=false;
+    this.notice='请检查日历上方的固定课程调整表单。';
+  }
+
+  makeFixedMove(): void {
+    this.fixedMoveDraft=[];
+    try {
+      this.fixedMoveDraft=previewFixedCourseMove(this.data,this.fixedMoveId,this.fixedMoveScope,
+        this.fixedDayDelta,this.fixedMinuteDelta,Date.now());
+      this.notice='预览 '+this.fixedMoveDraft.length+' 次课程，未改动日历。';
+    } catch (error) { this.notice=error instanceof Error?error.message:'无法预览调整。'; }
+  }
+
+  async saveFixedMove(): Promise<void> {
+    if (this.busy || !this.fixedMoveDraft.length) return;
+    try {
+      const date=this.fixedMoveDraft.find(r=>r.id===this.fixedMoveId)?.day;
+      const next=applyFixedCourseMove(this.data,this.fixedMoveId,this.fixedMoveScope,
+        this.fixedDayDelta,this.fixedMinuteDelta,Date.now(),this.fixedMoveDraft,true);
+      if (await this.save(next,'已调整 '+this.fixedMoveDraft.length+' 次固定课程，其他日程不变。')) {
+        if (date) this.date=date;
+        this.fixedMoveId=0;
+        this.fixedMoveDraft=[];
+      }
+    } catch (error) {
+      this.fixedMoveDraft=[];
+      this.notice=error instanceof Error?error.message:'未调整课程。';
+    }
+  }
+
+  @Builder fixedMovePane() {
+    if (this.fixedMoveId>0) {
+      Text('调整固定课程：'+this.fixedMoveTitle).fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.ink)
+      Row({space:5}) {
+        ForEach(['one','following','all'],(v:string)=>{
+          Button(v==='one'?'仅本次':v==='following'?'从本次起':'整个系列').fontSize(12).layoutWeight(1)
+            .backgroundColor(this.fixedMoveScope===v?this.green:'#5D7667')
+            .onClick(()=>{this.fixedMoveScope=v;this.fixedMoveDraft=[];})
+        },(v:string):string=>v)
+      }.width('100%')
+      Row({space:6}) {
+        Button('−1 天').fontSize(12).enabled(!this.busy&&this.fixedDayDelta>-31)
+          .onClick(()=>{this.fixedDayDelta--;this.fixedMoveDraft=[];})
+        Text('日期偏移 '+this.fixedDayDelta+' 天').fontSize(12).layoutWeight(1)
+        Button('+1 天').fontSize(12).enabled(!this.busy&&this.fixedDayDelta<31)
+          .onClick(()=>{this.fixedDayDelta++;this.fixedMoveDraft=[];})
+      }.width('100%')
+      Row({space:6}) {
+        Button('−15 分钟').fontSize(12).enabled(!this.busy&&this.fixedMinuteDelta>-180)
+          .onClick(()=>{this.fixedMinuteDelta-=15;this.fixedMoveDraft=[];})
+        Text('时间偏移 '+this.fixedMinuteDelta+' 分钟').fontSize(12).layoutWeight(1)
+        Button('+15 分钟').fontSize(12).enabled(!this.busy&&this.fixedMinuteDelta<180)
+          .onClick(()=>{this.fixedMinuteDelta+=15;this.fixedMoveDraft=[];})
+      }.width('100%')
+      Row({space:6}) {
+        Button('预览改动').backgroundColor(this.green).enabled(!this.busy&&(this.fixedDayDelta!==0||this.fixedMinuteDelta!==0))
+          .onClick(()=>{this.makeFixedMove();})
+        Button('取消调整').backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(()=>{this.fixedMoveId=0;this.fixedMoveDraft=[];})
+      }
+      if (this.fixedMoveDraft.length>0) {
+        ForEach(this.fixedMoveDraft,(r:FixedCourseMove)=>{
+          Text(r.fromDay+' '+eventTime(r.fromStart,r.duration)+' → '+r.day+' '+eventTime(r.start,r.duration))
+            .fontSize(13).fontColor(this.ink)
+        },(r:FixedCourseMove):string=>r.id.toString()+':'+r.day+':'+r.start)
+        Button('确认调整 '+this.fixedMoveDraft.length+' 次').backgroundColor(this.green).enabled(!this.busy)
+          .onClick(()=>{this.saveFixedMove();})
+      }
+    }
+  }
+
   fixedCourseInput(): FixedCourseInput {
     const input=new FixedCourseInput();
     input.title=this.fixedTitle; input.day=this.fixedDay; input.clock=this.fixedClock;
@@ -1676,14 +1768,14 @@ struct Index {
     this.editor()
     if (this.tab === 1) { this.deadlinePane(300) }
     if (this.tab === 1) { this.csvImport() }
-    if (this.tab === 2) { this.fixedCoursePane(); this.icsImport() }
+    if (this.tab === 2) { this.fixedMovePane(); this.fixedCoursePane(); this.icsImport() }
     if (this.tab === 3 && this.searched) {
       this.evidenceList()
     } else {
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
     ForEach(this.shown(), (item: Item) => {
       this.row(item)
-    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString() + ':' + item.status + ':' + item.priority + ':' + reviewRevision(item).toString())
+    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString() + ':' + item.status + ':' + item.priority + ':' + item.eventStart + ':' + item.eventDuration + ':' + reviewRevision(item).toString())
     }
   }
 
