@@ -30,7 +30,7 @@ function timing(data: Workspace): FocusTiming | null {
   t.pausedAt = data.focusPausedAt ?? 0;
   t.pausedTotal = data.focusPausedTotalMs ?? 0;
   t.begin = t.deadline - t.duration - t.pausedTotal;
-  t.changedAt = data.focusChangedAt ?? t.begin;
+  t.changedAt = data.focusChangedAt || t.begin;
   if (!Number.isSafeInteger(t.pausedTotal) || t.pausedTotal < 0 || !validFocusClock(t.begin) ||
       !validFocusClock(t.changedAt) || t.changedAt < t.begin + t.pausedTotal || t.changedAt >= t.deadline ||
       (t.pausedAt !== 0 && t.pausedAt !== t.changedAt) ||
@@ -101,11 +101,11 @@ export function focusTaskTitle(tasks: Item[], id: number | undefined): string {
 /** Old timers store only the deadline and duration. Preserve those without inventing a task. */
 export function settleFocus(data: Workspace, now: number, requestedStop: boolean): Item | null {
   const t = timing(data);
-  if (!t || !validFocusClock(now) || now < t.changedAt) return null;
+  if (!t || !validFocusClock(now) || (now < t.changedAt && (!requestedStop || t.pausedAt !== 0))) return null;
   const minutes = data.focusMinutes;
   const completed = t.pausedAt === 0 && now >= t.deadline;
   if (!completed && !requestedStop) return null;
-  const end = t.pausedAt ? now : Math.min(now,t.deadline);
+  const end = t.pausedAt ? now : Math.max(t.changedAt,Math.min(now,t.deadline));
   const activeUntil = t.pausedAt || end;
   const elapsed = Math.floor((t.duration - (t.deadline - activeUntil)) / 1000);
   const entry = newItem(data,'专注 ' + minutes + ' 分钟','',dayKey(new Date(end)));
