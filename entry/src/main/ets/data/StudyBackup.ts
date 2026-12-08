@@ -70,7 +70,7 @@ function row(value: unknown, kind: string): Item {
   } else {
     result.sourceFile = str(r.sourceFile ?? '',200);
     result.sourceWeb = str(r.sourceWeb ?? '',160);
-    if (result.sourceWeb && !/^https:\/\/oc\.sjtu\.edu\.cn\/api\/v1\/courses\/[1-9][0-9]*\/pages\/page_id:[1-9][0-9]*$/.test(result.sourceWeb)) throw invalid();
+    if (result.sourceWeb && !/^https:\/\/oc\.sjtu\.edu\.cn\/api\/v1\/courses\/[1-9][0-9]*(?:\/pages\/page_id:[1-9][0-9]*|\?include%5B%5D=syllabus_body)$/.test(result.sourceWeb)) throw invalid();
     if (/[\\/]/.test(result.sourceFile)) throw invalid();
   }
   return result;

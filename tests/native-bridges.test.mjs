@@ -829,3 +829,40 @@ test('local HTML rejects incomplete suppressed sections, control characters and 
   assert.throws(()=>api.prepareKnowledge('big.html','.html','<p>'+'x'.repeat(131072)+'</p>'),/超过/);
   assert.throws(()=>api.prepareKnowledge('no.html','.html','<script>hidden only</script>'),/正文/);
 });
+
+test('reads only the explicitly selected Canvas syllabus and sanitizes rich HTML',async()=>{
+  const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Synthetic course'},{id:33,name:'Unused course'}]],
+    [200,{id:32,name:'Synthetic course',syllabus_body:'<h1>Week 1</h1><p>Read <a href="https://example.invalid/x">the assigned chapter</a>.</p><script>ignore()</script>'}]]);
+  const session=new c.api.CanvasReadSession('synthetic-only');
+  await assert.rejects(session.readSyllabus(32),/本人课程/);
+  await session.courses();
+  await assert.rejects(session.readSyllabus(82),/本人课程/);
+  const note=await session.readSyllabus(32);
+  const source='https://oc.sjtu.edu.cn/api/v1/courses/32?include%5B%5D=syllabus_body';
+  assert.equal(note.source,source);
+  assert.equal(note.title,'课程大纲：Synthetic course');
+  assert.equal(note.text,'Week 1\nRead the assigned chapter.');
+  assert.equal(c.calls.length,3);assert.equal(c.calls[2],source);
+  assert.ok(c.calls.every(url=>!url.includes('33')&&!url.includes('example.invalid')));
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const b=await harness('data/StudyBackup.ts',{});
+  const w=new m.Workspace(),row=m.newItem(w,note.title,note.text,'2026-12-08');
+  row.sourceWeb=note.source;w.notes.push(row);
+  assert.equal(b.readStudyBackup(JSON.stringify(b.makeStudyBackup(w))).notes[0].sourceWeb,source);
+  row.sourceWeb=source+'&token=untrusted';
+  assert.throws(()=>b.makeStudyBackup(w),/不是有效/);
+});
+
+test('rejects redirected, unauthorized, wrong course and empty syllabus responses',async()=>{
+  const profile=[200,{id:7}],courses=[200,[{id:32,name:'Synthetic course'}]];
+  for(const final of [[302,{location:'https://other.invalid/x'}],[403,{}],[200,{id:99,name:'Wrong',syllabus_body:'<p>No</p>'}],
+    [200,{id:32,name:'Synthetic course',syllabus_body:'<script>inert</script>'}],
+    [200,{id:32,name:'Synthetic course',syllabus_body:'x'.repeat(131073)}]]){
+    const c=await canvas([profile,courses,final]);
+    const session=new c.api.CanvasReadSession('synthetic-only');
+    await session.courses();
+    await assert.rejects(session.readSyllabus(32),/未跟随跳转|未授权|课程大纲|正文/);
+    assert.equal(c.calls.length,3);
+    assert.ok(c.calls.every(url=>url.startsWith('https://oc.sjtu.edu.cn/')));
+  }
+});

@@ -381,6 +381,25 @@ struct Index {
     } finally { this.busy = false; }
   }
 
+  async previewCanvasSyllabus(course: CourseChoice): Promise<void> {
+    const session=this.canvasSession;
+    if (!session || this.busy) return;
+    this.busy=true;
+    this.canvasCourseId=course.id;
+    this.courseName=course.name;
+    this.canvasDraft=[];
+    this.canvasPages=[];
+    this.canvasModules=[];
+    this.canvasModulePages=[];
+    this.canvasModuleId=0;
+    this.canvasKnowledge=null;
+    try {
+      this.canvasKnowledge=await session.readSyllabus(course.id);
+      this.notice='只预览所选课程的大纲纯文本；确认后才保存到本机。';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '无法读取大纲。'; }
+    finally { this.busy=false; }
+  }
+
   async listCanvasPages(course: CourseChoice): Promise<void> {
     const session = this.canvasSession;
     if (!session || this.busy) return;
@@ -461,7 +480,7 @@ struct Index {
     const draft = this.canvasKnowledge;
     if (!draft || this.busy) return;
     if (this.data.notes.some((note:Item):boolean => note.sourceWeb === draft.source && note.detail === draft.text)) {
-      this.notice = '相同页面正文已入库，未重复保存。';
+      this.notice = '相同来源和正文已入库，未重复保存。';
       return;
     }
     if (this.data.notes.length >= 300 ||
@@ -918,7 +937,7 @@ struct Index {
     Button(this.knowledgeBatch ? '继续选择文件' : '选择知识文件（最多 8 份）').backgroundColor(this.green)
       .enabled(!this.busy && (!this.knowledgeBatch || this.knowledgeBatch.files.length < KNOWLEDGE_BATCH_LIMIT))
       .onClick(() => { this.pickKnowledgeBatch(); })
-    Text('MD / TXT / SRT / VTT · 仅所选文件').fontSize(12).fontColor('#375749')
+    Text('只读取本次选择的文件').fontSize(12).fontColor('#375749')
     if (this.knowledgeBatch !== null) {
       Text('可入库 ' + this.knowledgeBatch.accepted + ' 份 · 相同正文 ' + this.knowledgeBatch.duplicates + ' 份')
         .fontWeight(FontWeight.Bold).fontColor(this.ink)
@@ -989,8 +1008,12 @@ struct Index {
             Button('读取作业').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.selectCourse(c); })
             Button('读取已发布页面').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.listCanvasPages(c); })
           }
-          Button('查看课程模块').backgroundColor('#5D7667').enabled(!this.busy)
-            .onClick(() => { this.listCanvasModules(c); })
+          Row({space:8}) {
+            Button('查看课程模块').backgroundColor('#5D7667').enabled(!this.busy)
+              .onClick(() => { this.listCanvasModules(c); })
+            Button('读取课程大纲').backgroundColor('#5D7667').enabled(!this.busy)
+              .onClick(() => { this.previewCanvasSyllabus(c); })
+          }
         }.alignItems(HorizontalAlign.Start).width('100%')
       },(c:CourseChoice):string => c.id.toString())
     }

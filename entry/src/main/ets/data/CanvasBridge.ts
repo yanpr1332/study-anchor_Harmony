@@ -1,4 +1,5 @@
 import { extractKnowledgeText } from '../vendor/desktop/knowledge-search-text';
+import { localHtmlKnowledge } from './HtmlKnowledge';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { parseCanvasCourseId,parseCanvasPersonalTokenInput } from '../vendor/desktop/canvas-model';
 
@@ -241,6 +242,28 @@ export class CanvasReadSession {
     this.pageCourse = courseId;
     this.offeredPages = out.map(p=>p.id);
     return out;
+  }
+
+  async readSyllabus(courseId: number): Promise<CanvasKnowledge> {
+    const id=parseCanvasCourseId(courseId);
+    if (this.accountId<1 || !this.offered.includes(id)) throw Error('请先从本人课程列表选择一门课。');
+    const path='/api/v1/courses/'+id.toString()+'?include%5B%5D=syllabus_body';
+    const row=canvasRecord((await this.json(path)).data);
+    if (!row || row.id!==id || row.workflow_state==='deleted' ||
+        typeof row.name!=='string' || !row.name.trim() || /[\x00-\x1F\x7F]/.test(row.name) ||
+        typeof row.syllabus_body!=='string' || !row.syllabus_body.trim() || row.syllabus_body.length>131072) {
+      throw Error('课程大纲为空、无权读取、课程不符或正文过大，未导入。');
+    }
+    const raw=row.syllabus_body;
+    const text= /<[a-zA-Z!/]/.test(raw) ? localHtmlKnowledge(raw) : extractKnowledgeText('html',raw);
+    if (!text.trim() || text.length>40000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(text)) {
+      throw Error('课程大纲没有可保存的文本或超过 40000 字符。');
+    }
+    const result=new CanvasKnowledge();
+    result.title='课程大纲：'+row.name.trim().slice(0,75);
+    result.text=text;
+    result.source=CANVAS_ORIGIN+path;
+    return result;
   }
 
   async readPage(courseId: number, pageId: number): Promise<CanvasKnowledge> {
