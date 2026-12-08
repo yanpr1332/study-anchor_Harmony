@@ -3,7 +3,12 @@ import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { CALENDAR_FILE_MAX_BYTES } from './CalendarBridge';
+import { NOTE_SHARE_MAX_BYTES } from './NoteShare';
 import { BACKUP_BYTES } from './StudyBackup';
+
+export async function saveNoteShareFile(context: common.UIAbilityContext, text: string): Promise<string> {
+  return saveLocalText(context,text,'StudyAnchor-Note-' + Date.now().toString() + '.json','JSON|.json','.json',NOTE_SHARE_MAX_BYTES);
+}
 
 export async function saveBackupFile(context: common.UIAbilityContext, text: string): Promise<string> {
   return saveLocalText(context,text,'StudyAnchor-Harmony-' + Date.now().toString() + '.json','JSON|.json','.json',BACKUP_BYTES);
