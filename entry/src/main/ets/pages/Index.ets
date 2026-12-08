@@ -6,7 +6,7 @@ import { CalendarComparison, applyCalendar, compareCalendar } from '../data/Cale
 import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
 import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
-import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice, CanvasModuleChoice, CanvasModulePageChoice } from '../data/CanvasBridge';
+import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice, CanvasModuleChoice, CanvasModulePageChoice, CanvasAnnouncement } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FILE_MAX_BYTES } from '../data/CalendarBridge';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
@@ -51,6 +51,7 @@ struct Index {
   @State canvasToken: string = '';
   @State courses: CourseChoice[] = [];
   @State canvasDraft: CanvasPreview[] = [];
+  @State canvasAnnouncements: CanvasAnnouncement[] = [];
   @State canvasPages: CanvasPageChoice[] = [];
   @State canvasModules: CanvasModuleChoice[] = [];
   @State canvasModulePages: CanvasModulePageChoice[] = [];
@@ -357,6 +358,7 @@ struct Index {
     this.canvasToken = '';
     this.courses = [];
     this.canvasDraft = [];
+    this.canvasAnnouncements = [];
     this.canvasPages = [];
     this.canvasModules = [];
     this.canvasModulePages = [];
@@ -391,6 +393,7 @@ struct Index {
     this.courseName = course.name;
     this.clearCanvasCalendar();
     this.canvasCourseId = course.id;
+    this.canvasAnnouncements = [];
     this.canvasPages = [];
     this.canvasModules = [];
     this.canvasModulePages = [];
@@ -418,6 +421,7 @@ struct Index {
     this.canvasCourseId=course.id;
     this.courseName=course.name;
     this.canvasDraft=[];
+    this.canvasAnnouncements = [];
     this.canvasPages=[];
     this.canvasModules=[];
     this.canvasModulePages=[];
@@ -450,6 +454,37 @@ struct Index {
     }
   }
 
+  async listCanvasAnnouncements(course: CourseChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy) return;
+    this.busy = true;
+    this.canvasCourseId = course.id;
+    this.courseName = course.name;
+    this.clearCanvasCalendar();
+    this.canvasDraft = [];
+    this.canvasPages = [];
+    this.canvasModules = [];
+    this.canvasModulePages = [];
+    this.canvasModuleId = 0;
+    this.canvasKnowledge = null;
+    this.canvasAnnouncements = [];
+    try {
+      const list = await session.announcements(course.id);
+      if (this.canvasSession !== session) return;
+      this.canvasAnnouncements = list.entries;
+      this.notice = '最近 30 天：可预览 ' + list.entries.length + ' 条公告，跳过 ' + list.skipped + ' 条。未写入。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '课程公告未读取，未导入。'; }
+    finally { this.busy = false; }
+  }
+
+  previewCanvasAnnouncement(id: number): void {
+    if (this.busy || !this.canvasSession) return;
+    const selected = this.canvasAnnouncements.find(a=>a.id===id);
+    if (!selected) return;
+    this.canvasKnowledge = selected;
+    this.notice = '已预览公告纯文本。只有确认才保存，不会读取评论或下载附件。';
+  }
+
   async previewCanvasSyllabus(course: CourseChoice): Promise<void> {
     const session=this.canvasSession;
     if (!session || this.busy) return;
@@ -458,6 +493,7 @@ struct Index {
     this.courseName=course.name;
     this.clearCanvasCalendar();
     this.canvasDraft=[];
+    this.canvasAnnouncements = [];
     this.canvasPages=[];
     this.canvasModules=[];
     this.canvasModulePages=[];
@@ -477,6 +513,7 @@ struct Index {
     this.canvasCourseId = course.id;
     this.courseName = course.name;
     this.clearCanvasCalendar();
+    this.canvasAnnouncements = [];
     this.canvasPages = [];
     this.canvasModules = [];
     this.canvasModulePages = [];
@@ -498,6 +535,7 @@ struct Index {
     this.courseName = course.name;
     this.clearCanvasCalendar();
     this.canvasDraft = [];
+    this.canvasAnnouncements = [];
     this.canvasPages = [];
     this.canvasKnowledge = null;
     this.canvasModules = [];
@@ -1124,7 +1162,7 @@ struct Index {
 
   @Builder canvasPane() {
     Text('交大 Canvas · 只读').fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.ink)
-    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；可读作业、页面、模块、大纲和课程日历；不提交作业、不更改学校数据。')
+    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；可读作业、页面、模块、大纲、课程公告和日历；不提交作业、不更改学校数据。')
       .fontSize(13).fontColor('#375749')
     if (!this.canvasConnected) {
       TextInput({placeholder:'在本机输入 Canvas Token',text:this.canvasToken}).type(InputType.Password).maxLength(4096)
@@ -1166,6 +1204,13 @@ struct Index {
           Button('取消预览').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.canvasKnowledge = null; })
         }
       }
+      if (this.canvasAnnouncements.length > 0) {
+        Text('最近 30 天课程公告 · 点击预览').fontSize(14).fontColor(this.ink)
+        ForEach(this.canvasAnnouncements,(a:CanvasAnnouncement) => {
+          Button(a.title).width('100%').backgroundColor('#5D7667').enabled(!this.busy)
+            .onClick(() => { this.previewCanvasAnnouncement(a.id); })
+        },(a:CanvasAnnouncement):string => a.source)
+      }
       ForEach(this.canvasPages,(page: CanvasPageChoice) => {
         Button(page.title).width('100%').backgroundColor('#5D7667').enabled(!this.busy)
           .onClick(() => { this.previewCanvasPage(page); })
@@ -1195,6 +1240,8 @@ struct Index {
             Button('读取课程大纲').backgroundColor('#5D7667').enabled(!this.busy)
               .onClick(() => { this.previewCanvasSyllabus(c); })
           }
+          Button('查看最近 30 天课程公告').backgroundColor('#5D7667').enabled(!this.busy)
+            .onClick(() => { this.listCanvasAnnouncements(c); })
           Button('预览未来 30 天课程日历').backgroundColor('#5D7667').enabled(!this.busy)
             .onClick(() => { this.previewCanvasCalendar(c); })
         }.alignItems(HorizontalAlign.Start).width('100%')
