@@ -1284,3 +1284,42 @@ test('fixed course refuses stale or conflicting previews, invalid spans and past
    assert.throws(()=>a.previewFixedCourse(w,Object.assign(new a.FixedCourseInput(),input,changes),'2026-12-08'));
  }
 });
+
+
+test('single-note exchange excludes metadata, other records and identifiers, and rejects changed previews',async()=>{
+ const a=await harness('data/NoteShare.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+ const w=new m.Workspace(),first=m.newItem(w,'Selected note','  Exact body with a literal link https://example.invalid.\n中文  ','2026-12-08');
+ first.detail='  Exact body with a literal link https://example.invalid.\n中文  ';
+ first.sourceFile='private-original.md';first.sourceWeb='https://oc.sjtu.edu.cn/api/v1/courses/45/discussion_topics/67';
+ w.notes.push(first,m.newItem(w,'Private second','Unselected','2026-12-08'));
+ w.tasks.push(m.newItem(w,'Private task','Unselected','2026-12-08'));
+ w.cards.push(m.newItem(w,'Private card','Unselected','2026-12-08'));
+ const preview=a.previewNoteShare(w,first.id);
+ assert.throws(()=>a.makeNoteShare(w,preview,false),/确认/);
+ const file=a.makeNoteShare(w,preview,true),payload=JSON.parse(file);
+ assert.deepEqual(Object.keys(payload).sort(),['body','format','title','version']);
+ assert.equal(payload.body,first.detail);
+ assert.doesNotMatch(file,/private-original|oc\.sjtu|Private|revision|2026-12-08/);
+ const changed=m.cloneWorkspace(w);changed.notes[0].knowledgeRevision=1;
+ assert.throws(()=>a.makeNoteShare(changed,preview,true),/重新预览/);
+ assert.throws(()=>a.makeNoteShare(w,new a.NoteShareSnapshot(),true),/选择/);
+});
+
+test('single-note import is idempotent on original or imported content and ignores unrelated records',async()=>{
+ const a=await harness('data/NoteShare.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+ const orig=new m.Workspace(), note=m.newItem(orig,'Shared','Original text','2026-12-08');orig.notes.push(note);
+ const raw=a.makeNoteShare(orig,a.previewNoteShare(orig,note.id),true);
+ const draft=a.readNoteShare(raw);
+ assert.throws(()=>a.mergeSharedNote(orig,draft,'2026-12-09',true),/未重复/);
+ const w=new m.Workspace();w.notes.push(m.newItem(w,'Shared','Different text','2026-12-07'));
+ assert.throws(()=>a.mergeSharedNote(w,draft,'2026-12-09',false),/确认/);
+ const saved=a.mergeSharedNote(w,draft,'2026-12-09',true);
+ assert.equal(w.notes.length,1);assert.equal(saved.notes.length,2);
+ assert.equal(saved.notes[0].detail,'Original text');assert.equal(saved.notes[0].date,'2026-12-09');
+ assert.equal(saved.notes[1].detail,'Different text');assert.equal(saved.notes[0].sourceFile,'');
+ assert.throws(()=>a.mergeSharedNote(saved,draft,'2026-12-10',true),/未重复/);
+ const object=JSON.parse(raw);
+ for(const mutation of [{sourceFile:'hidden'},{version:2},{title:'  '},{body:'a'.repeat(40001)}]){
+   assert.throws(()=>a.readNoteShare(JSON.stringify({...object,...mutation})));
+ }
+});
