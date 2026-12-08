@@ -10,7 +10,7 @@ import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, Canvas
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
-import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile } from '../data/TaskBridge';
+import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
@@ -447,9 +447,7 @@ struct Index {
     const next = cloneWorkspace(this.data);
     const imported: PortableTask[] = [];
     for (const draft of this.csvPreview) {
-      const exists = next.tasks.some((r: Item): boolean => r.title === draft.title && r.date === draft.date &&
-        r.detail === draft.description && r.dueMinute === draft.dueMinute && r.priority === draft.priority &&
-        r.status === draft.status);
+      const exists = next.tasks.some((r: Item): boolean => samePortableTask(r,draft));
       if (exists) continue;
       const row = newItem(next,draft.title,draft.description,draft.date);
       row.dueMinute = draft.dueMinute;

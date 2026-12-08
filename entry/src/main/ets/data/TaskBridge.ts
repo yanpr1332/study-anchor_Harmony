@@ -84,3 +84,9 @@ function validExportTask(input: CreateTaskInput): ReturnType<typeof parseCreateT
   try { return parseCreateTask(input); }
   catch { throw Error('存在无效的待办字段，未生成部分文件。'); }
 }
+
+export function samePortableTask(row: Item, task: PortableTask): boolean {
+  return row.title === task.title && row.date === task.date && row.detail === task.description &&
+    (row.dueMinute ?? -1) === task.dueMinute && (row.priority ?? 'normal') === task.priority &&
+    (row.done ? 'completed' : (row.status || 'todo')) === task.status && !row.canvasKey;
+}

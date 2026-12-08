@@ -468,6 +468,8 @@ test('exports the original desktop CSV schema with details, formula protection a
   assert.equal(parsed[0].priority,'high');
   assert.equal(parsed[1].title,rows[1].title);
   assert.equal(parsed[1].status,'completed');
+  assert.ok(api.samePortableTask({...rows[1],detail:rows[1].detail},parsed[1]));
+  assert.ok(!api.samePortableTask({...rows[1],canvasKey:'account:course:assignment'},parsed[1]));
   assert.throws(()=>api.makeTaskFile(rows.slice(2)),/没有可导出/);
   assert.throws(()=>api.makeTaskFile(Array(201).fill(rows[0])),/200/);
   assert.throws(()=>api.makeTaskFile([{...rows[0],date:'2026-02-30'}]),/无效/);
