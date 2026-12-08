@@ -1323,3 +1323,44 @@ test('single-note import is idempotent on original or imported content and ignor
    assert.throws(()=>a.readNoteShare(JSON.stringify({...object,...mutation})));
  }
 });
+
+
+test('fixed course move scopes use current order and preserve offsets, identities and unrelated calendar data',async()=>{
+  const f=await harness('data/FixedCourse.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),i=new f.FixedCourseInput();
+  i.title='Test fixed series';i.day='2026-12-11';
+  const base=f.applyFixedCourse(w,i,'2026-12-08',f.previewFixedCourse(w,i,'2026-12-08'),true);
+  const now=new Date('2026-12-08T12:00:00').getTime();
+  const unrelated=m.newItem(base,'Other','Keep','2026-12-19');
+  unrelated.eventStart=0;unrelated.eventDuration=45;unrelated.eventUid='canvas:synthetic';base.events.push(unrelated);
+  const one=f.previewFixedCourseMove(base,2,'one',0,15,now);
+  assert.deepEqual(Array.from(one,r=>r.id),[2]);
+  const following=f.previewFixedCourseMove(base,2,'following',1,15,now);
+  assert.deepEqual(Array.from(following,r=>r.day),['2026-12-19','2026-12-26','2027-01-02']);
+  const after=f.applyFixedCourseMove(base,2,'following',1,15,now,following,true);
+  assert.deepEqual(Array.from(after.events.slice(0,4),r=>[r.id,r.date,r.eventStart,r.fixedSeriesId]),
+    [[1,'2026-12-11',480,1],[2,'2026-12-19',495,1],[3,'2026-12-26',495,1],[4,'2027-01-02',495,1]]);
+  assert.equal(JSON.stringify(after.events[4]),JSON.stringify(unrelated));
+  assert.equal(base.events[1].date,'2026-12-18');
+  const all=f.previewFixedCourseMove(after,2,'all',0,-15,now);
+  assert.equal(all.length,4);assert.deepEqual(Array.from(all,r=>r.start),[465,480,480,480]);
+});
+
+test('fixed course series updates reject unsupported sources, front-running conflicts, and past or stale targets',async()=>{
+  const f=await harness('data/FixedCourse.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),i=new f.FixedCourseInput();
+  i.title='Future synthetic';i.day='2026-12-11';
+  const base=f.applyFixedCourse(w,i,'2026-12-08',f.previewFixedCourse(w,i,'2026-12-08'),true);
+  const now=new Date('2026-12-08T12:00:00').getTime();
+  const preview=f.previewFixedCourseMove(base,1,'all',0,30,now);
+  assert.throws(()=>f.applyFixedCourseMove(base,1,'all',0,30,now,preview,false),/确认/);
+  assert.throws(()=>f.previewFixedCourseMove(base,2,'all',0,30,new Date('2026-12-12T12:00:00').getTime()),/已开始/);
+  assert.throws(()=>f.previewFixedCourseMove(base,1,'all',-10,0,now),/过去/);
+  const edit=m.cloneWorkspace(base);edit.events[2].detail='Different now';
+  assert.throws(()=>f.applyFixedCourseMove(edit,1,'all',0,30,now,preview,true),/重新预览/);
+  const outside=m.newItem(edit,'ICS','Keep','2026-12-25');outside.eventStart=540;outside.eventDuration=30;
+  outside.eventUid='ics:synthetic';edit.events.push(outside);
+  assert.throws(()=>f.applyFixedCourseMove(edit,1,'all',0,30,now,preview,true),/冲突/);
+  assert.throws(()=>f.previewFixedCourseMove(edit,outside.id,'one',0,15,now),/本机重复课程/);
+  assert.equal(edit.events[0].eventStart,480);assert.equal(edit.events.at(-1).eventUid,'ics:synthetic');
+});
