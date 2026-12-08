@@ -1,6 +1,6 @@
 import { parseTaskCSV, exportTaskCSV, MAX_TASK_CSV_ROWS, TASK_CSV_HEADER } from '../vendor/desktop/task-csv';
 import type { Item } from './WorkspaceModel';
-import { parseCreateTask, LocalTask, LocalTaskProgress, TaskPriority, CreateTaskInput } from '../vendor/desktop/local-model';
+import { parseCreateTask, type LocalTask, type LocalTaskProgress, type TaskPriority, type CreateTaskInput } from '../vendor/desktop/local-model';
 
 export class PortableTask {
   title: string = '';
