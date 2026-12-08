@@ -70,6 +70,9 @@ export class Workspace {
   rewardCatalog?: RewardOffer[];
   focusEnd: number = 0;
   focusMinutes: number = 0;
+  focusPausedAt?: number;
+  focusPausedTotalMs?: number;
+  focusChangedAt?: number;
   focusStartedAt?: number;
   focusTaskId?: number;
   points: number = 0;
