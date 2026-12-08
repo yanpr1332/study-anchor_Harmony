@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
+import { CALENDAR_FILE_MAX_BYTES } from './CalendarBridge';
 import { BACKUP_BYTES } from './StudyBackup';
 
 export async function saveBackupFile(context: common.UIAbilityContext, text: string): Promise<string> {
@@ -10,6 +11,10 @@ export async function saveBackupFile(context: common.UIAbilityContext, text: str
 
 export async function saveTaskFile(context: common.UIAbilityContext, text: string): Promise<string> {
   return saveLocalText(context,text,'StudyAnchor-Tasks.csv','CSV|.csv','.csv',MAX_TASK_CSV_BYTES);
+}
+
+export async function saveCalendarFile(context: common.UIAbilityContext, text: string): Promise<string> {
+  return saveLocalText(context,text,'StudyAnchor-Calendar.ics','ICS|.ics','.ics',CALENDAR_FILE_MAX_BYTES);
 }
 
 async function saveLocalText(context: common.UIAbilityContext, text: string, filename: string,

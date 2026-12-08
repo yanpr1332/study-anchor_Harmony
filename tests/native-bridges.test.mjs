@@ -3,9 +3,24 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const base = new URL('../entry/src/main/ets/', import.meta.url);
 async function harness(path, mocks) {
+  const defaults = {
+    '@kit.ArkTS': { util:{TextEncoder:class{encodeInto(s){return new TextEncoder().encode(s);}}} },
+    '@kit.CryptoArchitectureKit': { cryptoFramework:{createMd(algorithm){
+      assert.equal(algorithm,'SHA256');
+      const h=createHash('sha256');
+      return {updateSync(blob){h.update(blob.data);},digestSync(){return {data:new Uint8Array(h.digest())};}};
+    }} },
+    './ics-timezone': {
+      deviceTimeZone:()=> 'Asia/Shanghai',
+      ianaParts(){throw Error('Timezone adapter unavailable in floating-date fixture');},
+      resolveIanaTime(){throw Error('Timezone adapter unavailable in floating-date fixture');}
+    }
+  };
+  mocks={...defaults,...mocks};
   const context = vm.createContext({Uint8Array, ArrayBuffer});
   const modules = new Map();
   async function load(path) {
@@ -26,6 +41,10 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
+      if (name === './CalendarBridge') return load('data/CalendarBridge.ts');
+      if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
+      if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
+      if (name === './fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
       if (name === '../vendor/desktop/local-model') return load('vendor/desktop/local-model.ts');
@@ -473,4 +492,33 @@ test('exports the original desktop CSV schema with details, formula protection a
   assert.throws(()=>api.makeTaskFile(rows.slice(2)),/没有可导出/);
   assert.throws(()=>api.makeTaskFile(Array(201).fill(rows[0])),/200/);
   assert.throws(()=>api.makeTaskFile([{...rows[0],date:'2026-02-30'}]),/无效/);
+});
+
+test('calendar snapshot round trips desktop ICS fields with private UID removed and exact duplicates skipped',async()=>{
+  const api=await harness('data/CalendarBridge.ts',{});
+  const plan=await harness('data/CalendarImportPlan.ts',{});
+  const timed={id:42,title:'收尾,复习;复盘',date:'2026-12-31',eventStart:1410,eventDuration:30,
+    eventLocation:'室内 A',detail:'合成课程资料'.repeat(21)+'\n下一行 \\ literal',eventUid:'student-private-source@example.test'};
+  const whole={id:43,title:'全天',date:'2027-01-01',eventStart:0,eventDuration:1440,
+    detail:'',eventLocation:'',eventUid:'another-secret'};
+  const file=api.makeCalendarFile([timed,whole]);
+  assert.equal(file.count,2);
+  assert.ok(!file.text.includes(timed.eventUid) && !file.text.includes(whole.eventUid));
+  assert.match(file.text,/DTEND:20270101T000000/);
+  assert.match(file.text,/DTEND;VALUE=DATE:20270102/);
+  assert.ok(file.text.split('\r\n').every(x=>new TextEncoder().encode(x).length<=75));
+  const decoded=api.readCalendar(file.text);
+  assert.equal(decoded[0].notes,timed.detail);
+  assert.equal(decoded[0].location,'室内 A');
+  assert.equal(decoded[1].duration,1440);
+  assert.match(decoded[0].uid,/^sa-harmony-snapshot-[0-9a-f]{64}@ate\.local$/);
+  assert.equal(api.readCalendar(api.makeCalendarFile([timed,whole]).text)[0].uid,decoded[0].uid);
+  const old=new FakeBackupWorkspace();
+  old.events=[timed,whole];
+  const reviewed=plan.compareCalendar(old.events,decoded);
+  assert.equal(reviewed.map(x=>x.kind).join(','),'duplicate,duplicate');
+  assert.equal(plan.applyCalendar(old,reviewed,[]).added,0);
+  assert.throws(()=>api.makeCalendarFile([]),/没有可导出/);
+  assert.throws(()=>api.makeCalendarFile(Array(251).fill(timed)),/250/);
+  assert.throws(()=>api.makeCalendarFile([{...timed,title:'A\rDESCRIPTION:injected'}]),/不兼容/);
 });

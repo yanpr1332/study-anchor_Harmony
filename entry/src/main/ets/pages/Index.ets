@@ -1,6 +1,6 @@
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
-import { saveBackupFile, saveTaskFile } from '../data/BackupFile';
+import { saveBackupFile, saveTaskFile, saveCalendarFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
@@ -8,7 +8,7 @@ import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
-import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
+import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FILE_MAX_BYTES } from '../data/CalendarBridge';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
@@ -193,19 +193,16 @@ struct Index {
     this.busy = true;
     try {
       const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        screen === 1 ? ['.csv'] : ['.ics'],screen === 1 ? MAX_TASK_CSV_BYTES : 524288);
+        screen === 1 ? ['.csv'] : ['.ics'],screen === 1 ? MAX_TASK_CSV_BYTES : CALENDAR_FILE_MAX_BYTES);
       if (!picked || this.tab !== screen) return;
       if (screen === 1) {
         this.csvOpen = true;
         this.csv = '';
         this.previewCSV(picked.text);
       } else {
-        if (picked.text.length > 120000) throw Error('ICS 预览入口最多支持 120000 字符。');
         this.icsOpen = true;
-        this.icsText = picked.text;
-        this.icsDraft = [];
-        this.icsCopies = [];
-        this.notice = '已读取所选 ICS，点击「预览」核对变更。';
+        this.icsText = '';
+        this.previewICS(picked.text);
       }
     } catch (error) {
       this.notice = error instanceof Error ? error.message : '无法读取选中的文件。';
@@ -378,11 +375,23 @@ struct Index {
     if (await this.save(next,result)) this.canvasDraft = [];
   }
 
-  previewICS(): void {
+  async exportCalendar(): Promise<void> {
+    if (!this.ready || this.busy) return;
+    this.busy = true;
+    try {
+      const draft = makeCalendarFile(this.data.events);
+      const name = await saveCalendarFile(this.getUIContext().getHostContext() as common.UIAbilityContext,draft.text);
+      if (name) this.notice = '已导出 ' + draft.count + ' 条本机日程至 ' + name + '（未加密）。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '未能保存日历 ICS。';
+    } finally { this.busy = false; }
+  }
+
+  previewICS(text: string = this.icsText): void {
     this.icsDraft = [];
     this.icsCopies = [];
     try {
-      this.icsDraft = compareCalendar(this.data.events,readCalendar(this.icsText));
+      this.icsDraft = compareCalendar(this.data.events,readCalendar(text));
       this.notice = this.icsSummary();
     } catch (error) {
       this.notice = error instanceof Error ? error.message : '日历文本不受支持，未导入。';
@@ -847,6 +856,11 @@ struct Index {
         Button('前一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(-1); })
         Text(this.date).layoutWeight(1).textAlign(TextAlign.Center).fontColor(this.ink)
         Button('后一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(1); })
+      }.width('100%')
+      Row({space:8}) {
+        Button('导出本机日历 ICS').fontSize(13).backgroundColor(this.green).enabled(this.ready && !this.busy)
+          .onClick(() => { this.exportCalendar(); })
+        Text('含地点和备注 · 未加密').fontSize(12).fontColor('#375749').layoutWeight(1)
       }.width('100%')
       TextInput({placeholder:'YYYY-MM-DD',text:this.date}).maxLength(10).onChange((s: string) => { this.date = s; })
       if (this.data.tasks.some((r: Item): boolean => r.date === this.date)) {

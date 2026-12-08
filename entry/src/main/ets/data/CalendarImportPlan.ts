@@ -1,3 +1,5 @@
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { util } from '@kit.ArkTS';
 import type { PortableEvent } from './CalendarBridge';
 import { Item, Workspace, cloneWorkspace, newItem } from './WorkspaceModel';
 
@@ -19,13 +21,31 @@ export class CalendarComparison {
   constructor(entry: PortableEvent) { this.entry = entry; }
 }
 
+export const CALENDAR_SNAPSHOT_PREFIX = 'sa-harmony-snapshot-';
+
+// Snapshot identity uses local record content, never an imported UID, account, or series.
+export function calendarSnapshotId(item: Item): string {
+  const input = JSON.stringify([item.id,item.date,item.eventStart,item.eventDuration,
+    item.title,(item.eventLocation ?? ''),item.detail]);
+  const digest = cryptoFramework.createMd('SHA256');
+  digest.updateSync({ data: new util.TextEncoder().encodeInto(input) });
+  let hex = '';
+  for (const byte of digest.digestSync().data) hex += byte.toString(16).padStart(2,'0');
+  return CALENDAR_SNAPSHOT_PREFIX + hex;
+}
+
+function sameCalendarSnapshot(draftUid: string, item: Item): boolean {
+  return /^sa-harmony-snapshot-[0-9a-f]{64}@ate\.local$/.test(draftUid) &&
+    draftUid === calendarSnapshotId(item) + '@ate.local';
+}
+
 export function compareCalendar(existing: Item[], entries: PortableEvent[]): CalendarComparison[] {
   return entries.map((draft):CalendarComparison => {
     const diff = new CalendarComparison(draft);
     const same = existing.find(item =>
       item.date === draft.day && item.eventStart === draft.start && item.eventDuration === draft.duration &&
       item.title === draft.title && (item.eventLocation ?? '') === draft.location && item.detail === draft.notes &&
-      (!item.eventUid || !draft.uid || item.eventUid === draft.uid));
+      (!item.eventUid || !draft.uid || item.eventUid === draft.uid || sameCalendarSnapshot(draft.uid,item)));
     if (same) {
       diff.kind = 'duplicate';
       diff.existing = JSON.parse(JSON.stringify(same)) as Item;
