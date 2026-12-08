@@ -44,8 +44,8 @@ export interface TaskFile {
   excluded: number;
 }
 
-function exportProgress(status: string): LocalTaskProgress {
-  if (!status || status === 'todo' || status === 'completed') return 'todo';
+function exportProgress(status: string): LocalTaskProgress | undefined {
+  if (!status || status === 'todo' || status === 'completed') return undefined;
   if (status === 'in_progress' || status === 'deferred' || status === 'cancelled') return status;
   throw Error('存在不兼容的待办状态，未生成部分文件。');
 }
