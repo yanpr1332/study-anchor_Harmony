@@ -35,7 +35,7 @@ function nextPage(headers: rcp.ResponseHeaders | undefined, endpoint: string): s
     const link = part[1];
     const queryStart = link.indexOf('?');
     if (queryStart < 0 || link.length > 4096 ||
-        !/^[A-Za-z0-9._~!export class CourseChoice'()*+,;=:@/?\[\]%-]+$/.test(link)) throw pageError();
+        !/^[A-Za-z0-9._~!$&'()*+,;=:@/?\[\]%-]+$/.test(link)) throw pageError();
     const target = link.slice(0,queryStart);
     if (target !== CANVAS_ORIGIN + endpoint && target !== CANVAS_ORIGIN + endpoint + '.json') throw pageError();
     const query = link.slice(queryStart+1);
