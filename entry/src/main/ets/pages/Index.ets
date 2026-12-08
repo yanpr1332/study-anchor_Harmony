@@ -3,7 +3,7 @@ import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudy
 import { saveBackupFile, saveTaskFile, saveCalendarFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
-import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
+import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan, previewLocalPlanUndo, undoLocalPlan } from '../data/LocalPlanner';
 import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice, CanvasModuleChoice, CanvasModulePageChoice, CanvasAnnouncement } from '../data/CanvasBridge';
@@ -83,6 +83,8 @@ struct Index {
   @State reviewDate: string = '';
   private reviewExpected: number = 0;
   @State draftPlan: LocalPlanDraft | null = null;
+  @State planIncluded: number[] = [];
+  @State planUndoDraft: Item[] = [];
   @State planTasks: number[] = [];
   @State planWindow: number = 1;
   @State planDuration: number = 60;
@@ -157,6 +159,7 @@ struct Index {
     this.backupSummary = '';
     this.icsDraft = [];
     this.icsCopies = [];
+    this.planUndoDraft = [];
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -231,6 +234,7 @@ struct Index {
       item.title = title;
       item.detail = screen === 1 ? this.notes.trim() : detail;
       if (screen === 1 || screen === 2) item.date = date;
+      if (screen === 2 && next.planUndo?.some(r=>r.id===this.edit)) next.planUndo=[];
     }
     if (screen === 4 && this.edit !== 0) item.reviewRevision = reviewRevision(item)+1;
     if (screen === 1 && taskDraft !== null) {
@@ -830,12 +834,45 @@ struct Index {
   }
 
   makePlan(): void {
+    this.planUndoDraft = [];
+    this.planIncluded = [];
     this.draftPlan = null;
     try {
       this.draftPlan = previewLocalPlan(this.data,this.planTasks,this.planStarts[this.planWindow],
         this.planEnds[this.planWindow],this.planDuration,Date.now());
+      this.planIncluded = Array.from(new Set<number>(this.draftPlan.blocks.map(b=>b.taskId)));
       this.notice = '只预览，尚未写入日历。';
     } catch (error) { this.notice = error instanceof Error ? error.message : '无法生成草稿。'; }
+  }
+
+  previewPlanUndo(): void {
+    if (this.busy) return;
+    this.planUndoDraft=[];
+    try {
+      this.planUndoDraft=previewLocalPlanUndo(this.data,Date.now());
+      this.draftPlan=null;
+      this.notice='请检查即将撤回的本机学习日程。';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '无法预览撤回。'; }
+  }
+
+  async applyPlanUndo(): Promise<void> {
+    if (this.busy || !this.planUndoDraft.length) return;
+    try {
+      const next=undoLocalPlan(this.data,this.planUndoDraft,Date.now(),true);
+      if (await this.save(next,'已撤回 '+this.planUndoDraft.length+' 段学习日程，其他记录不变。')) {
+        this.planUndoDraft=[];
+        this.draftPlan=null;
+      }
+    } catch (error) {
+      this.planUndoDraft=[];
+      this.notice = error instanceof Error ? error.message : '未撤回。';
+    }
+  }
+
+  applyPlanChoice(id:number): void {
+    if (this.busy || !this.draftPlan?.blocks.some(b=>b.taskId===id)) return;
+    this.planIncluded=this.planIncluded.includes(id) ?
+      this.planIncluded.filter(v=>v!==id) : this.planIncluded.concat([id]);
   }
 
   async applyPlan(): Promise<void> {
@@ -843,8 +880,9 @@ struct Index {
     if (!draft || this.busy) return;
     try {
       const next = commitLocalPlan(this.data,draft,this.planTasks,this.planStarts[this.planWindow],
-        this.planEnds[this.planWindow],this.planDuration,Date.now());
-      if (await this.save(next,'已新增 ' + draft.blocks.length + ' 段学习日程，原待办和截止时间未修改。')) {
+        this.planEnds[this.planWindow],this.planDuration,Date.now(),this.planIncluded);
+      const count = draft.blocks.filter(b=>this.planIncluded.includes(b.taskId)).length;
+      if (await this.save(next,'已新增 ' + count + ' 段学习日程，原待办和截止时间未修改。')) {
         this.draftPlan = null;
         this.planTasks = [];
       }
@@ -1611,6 +1649,10 @@ struct Index {
     }, (r: Item): string => r.id.toString())
   }
 
+  planChoiceRows(draft:LocalPlanDraft): PlannedSlot[] {
+    return draft.blocks.filter((b,i)=>draft.blocks.findIndex(v=>v.taskId===b.taskId)===i);
+  }
+
   @Builder planning() {
     Text('离线规划 · 从现有待办安排未来三天').fontWeight(FontWeight.Bold).fontColor(this.ink)
     Text('选择每天有空的时段和每项预计耗时。自动避开现有日程，未定时间的日程按当天占用处理。')
@@ -1631,16 +1673,39 @@ struct Index {
     Text('已选 ' + this.planTasks.length + ' 项 · 分钟 / 项').fontSize(13).fontColor(this.ink)
     Button('预览学习时段').backgroundColor(this.green).enabled(!this.busy && this.planTasks.length>0)
       .onClick(() => { this.makePlan(); })
+    if ((this.data.planUndo ?? []).length > 0) {
+      Button('预览撤回最近学习日程').backgroundColor('#5D7667').enabled(!this.busy)
+        .onClick(() => { this.previewPlanUndo(); })
+    }
+    if (this.planUndoDraft.length > 0) {
+      Text('仅撤回以下未开始的时段，待办及其他日程不动。').fontSize(13).fontColor(this.ink)
+      ForEach(this.planUndoDraft,(r:Item) => {
+        Text(r.date + ' ' + eventTime(r.eventStart,r.eventDuration) + ' · ' + r.title).fontSize(13).fontColor(this.ink)
+      },(r:Item):string=>r.id.toString())
+      Row({space:8}) {
+        Button('确认撤回').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.applyPlanUndo(); })
+        Button('不撤回').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.planUndoDraft=[]; })
+      }
+    }
     if (this.draftPlan !== null) {
+      if (this.draftPlan.blocks.length > 0) {
+        Text('按待办选择要写入的时段，同一待办的分段会一起保留。').fontSize(13).fontColor(this.ink)
+        ForEach(this.planChoiceRows(this.draftPlan),(b:PlannedSlot) => {
+          Button((this.planIncluded.includes(b.taskId) ? '✓ ' : '+ ') + b.title).fontSize(13).width('100%')
+            .backgroundColor(this.planIncluded.includes(b.taskId) ? this.green : '#5D7667').enabled(!this.busy)
+            .onClick(() => { this.applyPlanChoice(b.taskId); })
+        },(b:PlannedSlot):string=>b.taskId.toString())
+      }
       ForEach(this.draftPlan.blocks,(b:PlannedSlot) => {
-        Text(b.day + ' ' + eventTime(b.startMinute,b.durationMinutes) + ' · ' + b.title)
-          .fontSize(13).fontColor(this.ink)
+        Text((this.planIncluded.includes(b.taskId) ? '' : '不写入 · ') + b.day + ' ' +
+          eventTime(b.startMinute,b.durationMinutes) + ' · ' + b.title).fontSize(13).fontColor(this.ink)
       },(b:PlannedSlot):string=>b.taskId.toString()+b.day+b.startMinute.toString())
       ForEach(this.draftPlan.skipped,(r:PlanRejection) => {
         Text('未安排 · ' + r.title + '：' + r.reason).fontSize(13).fontColor('#923E30')
       },(r:PlanRejection):string=>r.id.toString())
       if (this.draftPlan.blocks.length > 0) {
-        Button('确认写入日历').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.applyPlan(); })
+        Button('确认写入日历 · '+this.planIncluded.length+' 项待办').backgroundColor(this.green)
+          .enabled(!this.busy && this.planIncluded.length > 0).onClick(() => { this.applyPlan(); })
       }
     }
     ForEach(this.data.tasks.filter((r:Item):boolean=>taskIsActive(r) && !prerequisitesReady(this.data.tasks,r)),(r:Item) => {
