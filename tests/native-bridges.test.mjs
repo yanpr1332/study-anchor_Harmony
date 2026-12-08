@@ -50,6 +50,7 @@ async function harness(path, mocks) {
       if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
       if (name === './fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
+      if (name === './HtmlKnowledge') return load('data/HtmlKnowledge.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
       if (name === '../vendor/desktop/local-model') return load('vendor/desktop/local-model.ts');
@@ -801,4 +802,30 @@ test('virtual reward rejects invalid amounts, stale quotes, and two spends from 
   assert.throws(()=>api.commitReward(w,quote,now),/旧兑换/);
   assert.throws(()=>api.quoteReward(w,offer.id),/积分不足/);
   assert.throws(()=>api.toggleRewardOffer(w,offer.id,1),/奖励已变化/);
+});
+
+test('local HTML export extracts only inert text, preserves paragraphs and file provenance',async()=>{
+  const api=await harness('data/KnowledgeBatch.ts',{});
+  const model=await harness('data/WorkspaceModel.ts',{});
+  const raw='<!doctype html><html><head><title>skip title</title></head><body>\n'+
+    '<h1>İ 化学 &amp; 实验</h1><p>用 <a href="https://example.invalid/private" title="1 > 0">校内资料</a>。'+
+    '<img src="https://example.invalid/track"></p><script>notStudy("https://example.invalid/a")</script>'+
+    '<form action="https://example.invalid/send"><textarea>not visible</textarea></form>'+
+    '<!-- ignore this comment --><p>2 &lt; 3</p></body></html>';
+  const prepared=api.prepareKnowledge('Course export.HTML','.html',raw);
+  assert.equal(prepared.body,'İ 化学 & 实验\n用 校内资料。\n2 < 3');
+  const w=new model.Workspace();
+  const batch=api.planKnowledgeBatch(w,[prepared,api.prepareKnowledge('repeat.htm','.htm',raw)],'2026-12-08');
+  assert.equal(batch.accepted,1);assert.equal(batch.duplicates,1);
+  assert.equal(batch.data.notes[0].sourceFile,'Course export.HTML');
+  assert.equal(w.notes.length,0);
+});
+
+test('local HTML rejects incomplete suppressed sections, control characters and over-limit inputs',async()=>{
+  const api=await harness('data/KnowledgeBatch.ts',{});
+  assert.throws(()=>api.prepareKnowledge('broken.html','.html','<h1>Ok</h1><script/>Do not show'),/不完整/);
+  assert.throws(()=>api.prepareKnowledge('broken.html','.html','<body><!-- ignored <p>x</p>'),/不完整/);
+  assert.throws(()=>api.prepareKnowledge('control.htm','.htm','<p>Ok &#x1;</p>'),/不支持/);
+  assert.throws(()=>api.prepareKnowledge('big.html','.html','<p>'+'x'.repeat(131072)+'</p>'),/超过/);
+  assert.throws(()=>api.prepareKnowledge('no.html','.html','<script>hidden only</script>'),/正文/);
 });

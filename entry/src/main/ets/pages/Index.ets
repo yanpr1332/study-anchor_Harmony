@@ -287,7 +287,7 @@ struct Index {
     this.busy = true;
     try {
       const files = await selectTexts(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        ['.md','.txt','.srt','.vtt'],KNOWLEDGE_BATCH_LIMIT-count);
+        ['.md','.txt','.srt','.vtt','.html','.htm'],KNOWLEDGE_BATCH_LIMIT-count);
       if (!files.length || this.tab !== 3) return;
       const prepared: KnowledgeFile[] = previous ? previous.files.slice() : [];
       for (const picked of files) {
@@ -914,6 +914,7 @@ struct Index {
   }
 
   @Builder knowledgeImport() {
+    Text('支持 Markdown、纯文本、字幕及 HTML（仅提取文字，不打开链接）。').fontSize(13).fontColor('#375749')
     Button(this.knowledgeBatch ? '继续选择文件' : '选择知识文件（最多 8 份）').backgroundColor(this.green)
       .enabled(!this.busy && (!this.knowledgeBatch || this.knowledgeBatch.files.length < KNOWLEDGE_BATCH_LIMIT))
       .onClick(() => { this.pickKnowledgeBatch(); })
