@@ -765,3 +765,40 @@ test('graded cards cannot return to the same day and preserve the marker through
   r.gradeReview(restored,0,false,'2027-01-01');
   assert.equal(restored.checks,0);assert.equal(restored.date,'2027-01-02');
 });
+
+test('virtual reward confirmation atomically checks points and stores an immutable receipt',async()=>{
+  const api=await harness('data/VirtualRewards.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();w.points=3;
+  assert.throws(()=>api.quoteReward(w,0),/积分不足/);
+  api.saveRewardOffer(w,0,0,'Hydration break','Synthetic fixture','2');
+  const offer=w.rewardCatalog[0],quote=api.quoteReward(w,offer.id),now=Date.UTC(2026,11,8,10);
+  const copy=JSON.parse(JSON.stringify(w));
+  const got=api.commitReward(copy,quote,now);
+  assert.equal(copy.points,1);assert.equal(got.rewardCost,2);assert.equal(got.rewardRedeemedAt,now);
+  assert.equal(api.commitReward(copy,quote,now+1000).id,got.id);assert.equal(copy.points,1);
+  assert.throws(()=>api.commitReward(copy,{...quote,rewardId:0},now),/旧兑换/);
+  api.saveRewardOffer(copy,offer.id,1,'New title','', '1');
+  assert.equal(copy.rewards[0].title,'Hydration break');assert.equal(copy.rewards[0].rewardCost,2);
+  const another=api.quoteReward(copy,offer.id);
+  api.toggleRewardOffer(copy,offer.id,2);
+  assert.throws(()=>api.commitReward(copy,another,now),/不再可用/);
+  assert.equal(copy.points,1);
+});
+
+test('virtual reward rejects invalid amounts, stale quotes, and two spends from one confirmation',async()=>{
+  const api=await harness('data/VirtualRewards.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();w.points=5;
+  assert.throws(()=>api.saveRewardOffer(w,0,0,'x','', '01'),/有效/);
+  assert.throws(()=>api.saveRewardOffer(w,0,0,'x','', '1000001'),/有效/);
+  api.saveRewardOffer(w,0,0,'Fixture','', '2');
+  const offer=w.rewardCatalog[0],quote=api.quoteReward(w,offer.id),fixed=api.quoteReward(w,0),now=Date.UTC(2026,11,8,10);
+  api.saveRewardOffer(w,offer.id,1,'Fixture','', '3');
+  assert.throws(()=>api.commitReward(w,quote,now),/价格已变化/);
+  api.commitReward(w,fixed,now);
+  assert.equal(w.points,0);assert.equal(w.rewards.length,1);
+  assert.throws(()=>api.commitReward(w,quote,now),/旧兑换/);
+  assert.throws(()=>api.quoteReward(w,offer.id),/积分不足/);
+  assert.throws(()=>api.toggleRewardOffer(w,offer.id,1),/奖励已变化/);
+});

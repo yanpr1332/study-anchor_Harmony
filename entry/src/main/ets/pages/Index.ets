@@ -13,6 +13,8 @@ import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
+import { RewardOffer } from '../data/WorkspaceModel';
+import { RewardQuote, availableRewards, saveRewardOffer, toggleRewardOffer, quoteReward, commitReward } from '../data/VirtualRewards';
 import { gradeReview, isCardDue, moveReview, reviewRevision } from '../data/ReviewSchedule';
 import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../data/TaskPrerequisites';
 import { armFocus, settleFocus, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
@@ -76,6 +78,13 @@ struct Index {
   private planStarts: number[] = [540,840,1080];
   private planEnds: number[] = [720,1080,1260];
   private planLabels: string[] = ['09:00–12:00','14:00–18:00','18:00–21:00'];
+  @State rewardEditor: boolean = false;
+  @State rewardEditing: number = 0;
+  @State rewardName: string = '';
+  @State rewardDescription: string = '';
+  @State rewardPrice: string = '';
+  @State rewardPending: RewardQuote | null = null;
+  private rewardRevision: number = 0;
   @State selectedMinutes: number = 25;
   @State focusSelection: number = 0;
   @State seconds: number = 0;
@@ -130,6 +139,7 @@ struct Index {
   go(index: number): void {
     if (this.busy || this.tab === index) return;
     if (this.tab === 8) this.resetCanvas();
+    if (this.tab === 7) { this.rewardPending=null; this.rewardEditor=false; }
     this.knowledgeBatch = null;
     this.openNote = 0;
     this.backupDraft = null;
@@ -716,13 +726,51 @@ struct Index {
     if (await this.save(next,message)) this.seconds = 0;
   }
 
-  async redeem(cost: number, name: string): Promise<void> {
-    if (this.data.points < cost) return;
-    const next = cloneWorkspace(this.data);
-    next.points -= cost;
-    next.rewards.unshift(newItem(next,name,cost.toString() + ' 积分',dayKey(new Date())));
-    if (next.rewards.length > 200) next.rewards.pop();
-    await this.save(next,'已记录兑换');
+  startRewardEditor(row?: RewardOffer): void {
+    this.rewardEditing=row?.id ?? 0;
+    this.rewardRevision=row?.revision ?? 0;
+    this.rewardName=row?.title ?? '';
+    this.rewardDescription=row?.detail ?? '';
+    this.rewardPrice=row ? row.cost.toString() : '';
+    this.rewardEditor=true;
+    this.rewardPending=null;
+  }
+
+  async storeReward(): Promise<void> {
+    if (this.busy) return;
+    const next=cloneWorkspace(this.data);
+    try {
+      saveRewardOffer(next,this.rewardEditing,this.rewardRevision,this.rewardName,this.rewardDescription,this.rewardPrice);
+      if (await this.save(next,'已保存本机奖励。')) this.rewardEditor=false;
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未保存奖励。'; }
+  }
+
+  async toggleReward(row: RewardOffer): Promise<void> {
+    if (this.busy) return;
+    const next=cloneWorkspace(this.data);
+    try {
+      toggleRewardOffer(next,row.id,row.revision);
+      if (await this.save(next,row.active ? '已停用奖励。' : '已启用奖励。')) this.rewardPending=null;
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未修改奖励。'; }
+  }
+
+  prepareReward(id: number): void {
+    if (this.busy) return;
+    try { this.rewardPending=quoteReward(this.data,id);this.rewardEditor=false;this.notice=''; }
+    catch (error) { this.notice=error instanceof Error ? error.message : '无法准备兑换。'; }
+  }
+
+  async redeemReward(): Promise<void> {
+    const quote=this.rewardPending;
+    if (this.busy || !quote) return;
+    const next=cloneWorkspace(this.data);
+    try {
+      commitReward(next,quote,Date.now());
+      if (await this.save(next,'兑换已记入本机历史。')) this.rewardPending=null;
+    } catch (error) {
+      this.rewardPending=null;
+      this.notice=error instanceof Error ? error.message : '未兑换。';
+    }
   }
 
   shown(): Item[] {
@@ -1307,14 +1355,61 @@ struct Index {
     },(task:Item):string=>task.id.toString()+task.title+task.date)
   }
 
+  @Builder rewardForm() {
+    if (this.rewardEditor) {
+      Text(this.rewardEditing===0 ? '新建奖励' : '编辑奖励').fontColor(this.ink).fontWeight(FontWeight.Bold)
+      TextInput({placeholder:'名称',text:this.rewardName}).maxLength(100)
+        .onChange((value:string) => { this.rewardName=value; })
+      TextInput({placeholder:'说明（可选）',text:this.rewardDescription}).maxLength(500)
+        .onChange((value:string) => { this.rewardDescription=value; })
+      TextInput({placeholder:'兑换积分',text:this.rewardPrice}).type(InputType.Number).maxLength(7)
+        .onChange((value:string) => { this.rewardPrice=value; })
+      if (this.rewardEditing===0) {
+        Button('填入示例').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.rewardName='喝杯水'; this.rewardDescription='离开屏幕休息一下'; this.rewardPrice='1'; })
+      }
+      Row({space:8}) {
+        Button('保存奖励').backgroundColor(this.green).enabled(!this.busy && this.rewardName.trim().length>0)
+          .onClick(() => { this.storeReward(); })
+        Button('取消').backgroundColor('#5D7667').onClick(() => { this.rewardEditor=false; })
+      }.width('100%')
+    }
+  }
+
   @Builder rewards() {
     Text('积分余额：' + this.data.points).fontColor(this.ink).fontSize(22)
-    Text('首次完成待办得 1 分；计时完成后每分钟得 1 分。以下仅记录自己的奖励。').fontColor('#375749')
-    Button('兑换休息 5 分钟 · 5 分').backgroundColor(this.green)
-      .enabled(!this.busy && this.data.points >= 5).onClick(() => { this.redeem(5,'休息 5 分钟'); })
-    ForEach(this.data.rewards, (r: Item) => {
-      Text(r.date + ' · ' + r.title + ' · ' + r.detail).fontColor(this.ink)
-    }, (r: Item): string => r.id.toString())
+    Text('首次完成待办得 1 分；专注完成按分钟计分。兑换只在本机记账，不涉及消费。')
+      .fontColor(this.ink).fontSize(13)
+    Button('新建自定义奖励').backgroundColor(this.green).enabled(!this.busy)
+      .onClick(() => { this.startRewardEditor(); })
+    this.rewardForm()
+    if (this.rewardPending !== null) {
+      Text('确认兑换「' + this.rewardPending.title + '」，扣除 ' + this.rewardPending.cost + ' 积分？')
+        .fontColor(this.ink).fontWeight(FontWeight.Bold)
+      Row({space:8}) {
+        Button('确认兑换').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.redeemReward(); })
+        Button('取消').backgroundColor('#5D7667').onClick(() => { this.rewardPending=null; })
+      }
+    }
+    ForEach(availableRewards(this.data),(row: RewardOffer) => {
+      Column({space:8}) {
+        Text(row.title + ' · ' + row.cost + ' 分' + (row.active ? '' : ' · 已停用')).fontColor(this.ink)
+        if (row.detail) { Text(row.detail).fontSize(13).fontColor('#375749') }
+        Row({space:8}) {
+          Button('选择兑换').fontSize(13).backgroundColor(this.green)
+            .enabled(!this.busy && row.active && this.data.points>=row.cost).onClick(() => { this.prepareReward(row.id); })
+          if (row.id!==0) {
+            Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.startRewardEditor(row); })
+            Button(row.active ? '停用' : '启用').fontSize(13).backgroundColor('#5D7667')
+              .enabled(!this.busy).onClick(() => { this.toggleReward(row); })
+          }
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor('#FFFFFF').borderRadius(12)
+    },(row: RewardOffer):string=>row.id.toString()+':'+row.revision.toString())
+    Text('本机兑换历史').fontWeight(FontWeight.Bold).fontColor(this.ink)
+    ForEach(this.data.rewards, (row: Item) => {
+      Text(row.date + ' · ' + row.title + ' · ' + row.detail).fontColor(this.ink)
+    }, (row: Item): string => row.id.toString())
   }
 
   build() {

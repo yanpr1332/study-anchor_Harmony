@@ -9,6 +9,9 @@ export class Item {
   checks: number = 0;
   lastReviewDay?: string;
   reviewRevision?: number;
+  redemptionRewardId?: number;
+  rewardCost?: number;
+  rewardRedeemedAt?: number;
   dueMinute: number = -1;
   eventStart: number = -1;
   eventDuration: number = 0;
@@ -28,6 +31,15 @@ export class Item {
   status: string = 'todo';
 }
 
+export class RewardOffer {
+  id: number = 0;
+  title: string = '';
+  detail: string = '';
+  cost: number = 0;
+  active: boolean = true;
+  revision: number = 0;
+}
+
 export class Workspace {
   version: number = 1;
   nextId: number = 1;
@@ -37,6 +49,7 @@ export class Workspace {
   cards: Item[] = [];
   sessions: Item[] = [];
   rewards: Item[] = [];
+  rewardCatalog?: RewardOffer[];
   focusEnd: number = 0;
   focusMinutes: number = 0;
   focusStartedAt?: number;
