@@ -54,6 +54,9 @@ struct Index {
   @State canvasModulePages: CanvasModulePageChoice[] = [];
   @State canvasModuleId: number = 0;
   @State canvasKnowledge: CanvasKnowledge | null = null;
+  @State canvasCalendar: CalendarComparison[] = [];
+  @State canvasCalendarSummary: string = '';
+  @State canvasCalendarNew: number = 0;
   @State canvasCourseId: number = 0;
   @State canvasConnected: boolean = false;
   @State courseName: string = '';
@@ -326,6 +329,7 @@ struct Index {
   }
 
   resetCanvas(): void {
+    this.clearCanvasCalendar();
     if (this.canvasSession) {
       try { this.canvasSession.close(); } catch (_error) { /* no credential logging */ }
     }
@@ -366,6 +370,7 @@ struct Index {
     this.busy = true;
     this.canvasDraft = [];
     this.courseName = course.name;
+    this.clearCanvasCalendar();
     this.canvasCourseId = course.id;
     this.canvasPages = [];
     this.canvasModules = [];
@@ -381,12 +386,58 @@ struct Index {
     } finally { this.busy = false; }
   }
 
+  clearCanvasCalendar(): void {
+    this.canvasCalendar=[];
+    this.canvasCalendarSummary='';
+    this.canvasCalendarNew=0;
+  }
+
+  async previewCanvasCalendar(course: CourseChoice): Promise<void> {
+    const session=this.canvasSession;
+    if(!session||this.busy) return;
+    this.busy=true;
+    this.canvasCourseId=course.id;
+    this.courseName=course.name;
+    this.canvasDraft=[];
+    this.canvasPages=[];
+    this.canvasModules=[];
+    this.canvasModulePages=[];
+    this.canvasModuleId=0;
+    this.canvasKnowledge=null;
+    this.clearCanvasCalendar();
+    try {
+      const reply=await session.readCourseCalendar(course.id,dayKey(new Date()));
+      this.canvasCalendar=compareCalendar(this.data.events,reply.entries);
+      this.canvasCalendarNew=this.canvasCalendar.filter(r=>r.kind==='new').length;
+      const dup=this.canvasCalendar.filter(r=>r.kind==='duplicate').length;
+      this.canvasCalendarSummary=reply.from+' 至 '+reply.through+'：可新增 '+this.canvasCalendarNew+'、重复 '+dup+
+        '、冲突保留 '+(this.canvasCalendar.length-this.canvasCalendarNew-dup)+'、未支持 '+reply.skipped+'。';
+      this.notice='确认后才新增本机日历，已存在的日程不会覆盖。';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未读取课程日历。'; }
+    finally {this.busy=false;}
+  }
+
+  async saveCanvasCalendar(): Promise<void> {
+    if(this.busy||!this.canvasSession||this.canvasCalendarNew<1) return;
+    try {
+      const applied=applyCalendar(this.data,this.canvasCalendar,[]);
+      if(await this.save(applied.data,'已新增 '+applied.added+' 条本机课程日程。')){
+        this.date=applied.first;
+        this.clearCanvasCalendar();
+      }
+    } catch (error) {
+      this.clearCanvasCalendar();
+      this.notice=error instanceof Error ? error.message : '未保存课程日历。';
+    }
+  }
+
   async previewCanvasSyllabus(course: CourseChoice): Promise<void> {
     const session=this.canvasSession;
     if (!session || this.busy) return;
     this.busy=true;
     this.canvasCourseId=course.id;
     this.courseName=course.name;
+    this.clearCanvasCalendar();
     this.canvasDraft=[];
     this.canvasPages=[];
     this.canvasModules=[];
@@ -406,6 +457,7 @@ struct Index {
     this.busy = true;
     this.canvasCourseId = course.id;
     this.courseName = course.name;
+    this.clearCanvasCalendar();
     this.canvasPages = [];
     this.canvasModules = [];
     this.canvasModulePages = [];
@@ -425,6 +477,7 @@ struct Index {
     this.busy = true;
     this.canvasCourseId = course.id;
     this.courseName = course.name;
+    this.clearCanvasCalendar();
     this.canvasDraft = [];
     this.canvasPages = [];
     this.canvasKnowledge = null;
@@ -957,7 +1010,7 @@ struct Index {
 
   @Builder canvasPane() {
     Text('交大 Canvas · 只读').fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.ink)
-    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；可读作业、页面和课程模块；不提交作业、不更改学校数据。')
+    Text('连接 oc.sjtu.edu.cn。Token 仅在本次页面使用，不保存、不显示；可读作业、页面、模块、大纲和课程日历；不提交作业、不更改学校数据。')
       .fontSize(13).fontColor('#375749')
     if (!this.canvasConnected) {
       TextInput({placeholder:'在本机输入 Canvas Token',text:this.canvasToken}).type(InputType.Password).maxLength(4096)
@@ -975,6 +1028,20 @@ struct Index {
         },(a:CanvasPreview): string => a.sourceKey)
         Button('确认导入 ' + this.canvasDraft.length + ' 项作业').backgroundColor(this.green).enabled(!this.busy)
           .onClick(() => { this.saveCanvas(); })
+      }
+      if (this.canvasCalendarSummary) {
+        Text(this.canvasCalendarSummary).fontSize(13).fontColor(this.ink)
+        ForEach(this.canvasCalendar,(r:CalendarComparison) => {
+          Text((r.kind==='new' ? '新增' : r.kind==='duplicate' ? '重复' : '冲突保留')+' · '+r.entry.day+' '+
+            (r.entry.start===0 && r.entry.duration===1440 ? '全天' : eventTime(r.entry.start,r.entry.duration))+
+            ' · '+r.entry.title+(r.entry.location ? ' · '+r.entry.location : '')).fontSize(13).fontColor(this.ink)
+        },(r:CalendarComparison):string=>r.entry.uid)
+        Row({space:8}) {
+          if (this.canvasCalendarNew>0) {
+            Button('确认写入课程日历').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveCanvasCalendar(); })
+          }
+          Button('取消预览').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.clearCanvasCalendar(); })
+        }
       }
       if (this.canvasKnowledge !== null) {
         Text(this.canvasKnowledge.title).fontWeight(FontWeight.Bold).fontColor(this.ink)
@@ -1014,6 +1081,8 @@ struct Index {
             Button('读取课程大纲').backgroundColor('#5D7667').enabled(!this.busy)
               .onClick(() => { this.previewCanvasSyllabus(c); })
           }
+          Button('预览未来 30 天课程日历').backgroundColor('#5D7667').enabled(!this.busy)
+            .onClick(() => { this.previewCanvasCalendar(c); })
         }.alignItems(HorizontalAlign.Start).width('100%')
       },(c:CourseChoice):string => c.id.toString())
     }

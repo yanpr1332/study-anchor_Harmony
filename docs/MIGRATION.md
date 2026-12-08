@@ -130,3 +130,7 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 ## 0.23.0 Canvas 课程大纲
 
 在当前会话已列出的课程内，用户可单独选择读取大纲。按 [Canvas Courses API](https://developerdocs.instructure.com/services/canvas/resources/courses#method.courses.show) 对固定学校 HTTPS 域名进行一次只读课程请求，并验证课程 ID；取大纲纯文本，不保存其他课程元数据。正文上限与本机 HTML 相同，不跟随跳转、图片、附件或链接。先核对正文和同源标识，再确认保存；同来源同正文不重复入库，历史版本不覆盖。备份仅接受精确的同源课程大纲或此前的页面标识。仍未用真实账号验收。
+
+## 0.24.0 Canvas 课程日历
+
+按 [Canvas Calendar Events API](https://developerdocs.instructure.com/services/canvas/resources/calendar_events)，显式选一门当前会话已列出的课程，只读今天起 30 天的课程事件。不请求个人或其它课程日历；分页须保持同一来源、同一课程与开始／结束日期，无法校验时整批不导入。保留本地分钟、全天日期、标题与地点；省略描述、附件、外链，并跳过不支持的重复规则、缺少时间、跨日或已删除项。同源 ID 复读不重复，变动显示冲突但保留旧记录。确认后只新增本机日历，不回写、后台同步或自动删除。真实账号未验收。

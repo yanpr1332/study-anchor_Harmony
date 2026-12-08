@@ -46,6 +46,7 @@ async function harness(path, mocks) {
       if (name === './TaskBridge') return load('data/TaskBridge.ts');
       if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
+      if (name === './CanvasCalendar') return load('data/CanvasCalendar.ts');
       if (name === './CalendarBridge') return load('data/CalendarBridge.ts');
       if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
@@ -864,5 +865,44 @@ test('rejects redirected, unauthorized, wrong course and empty syllabus response
     await assert.rejects(session.readSyllabus(32),/未跟随跳转|未授权|课程大纲|正文/);
     assert.equal(c.calls.length,3);
     assert.ok(c.calls.every(url=>url.startsWith('https://oc.sjtu.edu.cn/')));
+  }
+});
+
+const calQ='type=event&context_codes%5B%5D=course_32&start_date=2026-12-08&end_date=2027-01-06&per_page=100';
+const calURL='https://oc.sjtu.edu.cn/api/v1/calendar_events?';
+const courseEvent={id:8,title:'Synthetic class',context_code:'course_32',workflow_state:'active',all_day:false,
+  start_at:new Date(2026,11,9,14,15).toISOString(),end_at:new Date(2026,11,9,15,0).toISOString(),location_name:'Room X'};
+
+test('course calendar binds pagination and imports only exact local instants and a civil all-day fixture',async()=>{
+  const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Course'}]],[200,
+    [courseEvent,{...courseEvent,id:9,context_code:'course_99'},{...courseEvent,id:10,rrule:'FREQ=DAILY'}],
+    {link:'<'+calURL+calQ+'&page=2>; rel="next"'}],
+    [200,[courseEvent,{...courseEvent,id:11,all_day:true,all_day_date:'2026-12-10'},{...courseEvent,id:12,workflow_state:'deleted'}]]]);
+  const s=new c.api.CanvasReadSession('synthetic-only');
+  await s.courses();await assert.rejects(s.readCourseCalendar(33,'2026-12-08'),/本人课程/);
+  const data=await s.readCourseCalendar(32,'2026-12-08');
+  assert.equal(c.calls[2],calURL+calQ);assert.equal(c.calls[3],calURL+calQ+'&page=2');
+  assert.equal(data.entries.length,2);assert.equal(data.skipped,3);
+  assert.equal(data.entries[0].start,855);assert.equal(data.entries[0].duration,45);
+  assert.equal(data.entries[0].uid,'sa-canvas-calendar:7:32:8');
+  assert.equal(data.entries[1].duration,1440);
+  const calendar=await harness('data/CalendarImportPlan.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  const saved=calendar.applyCalendar(w,calendar.compareCalendar(w.events,data.entries),[]).data;
+  assert.equal(w.events.length,0);assert.equal(saved.events.length,2);
+  assert.ok(calendar.compareCalendar(saved.events,data.entries).every(r=>r.kind==='duplicate'));
+  const changed={...data.entries[0],title:'Changed remote'};
+  const diff=calendar.compareCalendar(saved.events,[changed]);
+  assert.equal(diff[0].kind,'conflict');
+  assert.equal(calendar.applyCalendar(saved,diff,[]).data.events[0].title,'Synthetic class');
+});
+
+test('course calendar rejects expanded-bound or changed-course next links without another request',async()=>{
+  for(const next of [calQ.replace('course_32','course_99'),calQ.replace('2027-01-06','2027-12-31'),calQ+'&context_codes%5B%5D=course_99',calQ+'&include%5B%5D=private']){
+    const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Course'}]],[200,[courseEvent],{link:'<'+calURL+next+'&page=2>; rel=next'}]]);
+    const s=new c.api.CanvasReadSession('synthetic-only');await s.courses();
+    await assert.rejects(s.readCourseCalendar(32,'2026-12-08'),/分页/);
+    assert.equal(c.calls.length,3);
   }
 });

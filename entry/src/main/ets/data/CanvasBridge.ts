@@ -1,4 +1,5 @@
 import { extractKnowledgeText } from '../vendor/desktop/knowledge-search-text';
+import { CanvasCalendarRead, canvasCalendarBounds, canvasCalendarRow } from './CanvasCalendar';
 import { localHtmlKnowledge } from './HtmlKnowledge';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { parseCanvasCourseId,parseCanvasPersonalTokenInput } from '../vendor/desktop/canvas-model';
@@ -14,7 +15,7 @@ function pageError(): Error {
 
 // Canvas returns absolute opaque navigation URLs. Treat the query as opaque
 // after checking its keys; never copy a new host, path, or identity into GET.
-function nextPage(headers: rcp.ResponseHeaders | undefined, endpoint: string): string {
+function nextPage(headers: rcp.ResponseHeaders | undefined, endpoint: string, scope: string = ''): string {
   if (!headers) return '';
   const fields: string[] = [];
   for (const key of Object.keys(headers)) {
@@ -45,6 +46,14 @@ function nextPage(headers: rcp.ResponseHeaders | undefined, endpoint: string): s
     for (const field of query.split(/[&;]/)) {
       const key = decodeURIComponent(field.split('=',1)[0]);
       if (!/^[A-Za-z0-9_[\]-]+$/.test(key) || /^(?:access_token|as_user_id|oauth_token|authorization|student_id|user_id|only(?:\[\])?)$/i.test(key)) throw pageError();
+    }
+    if(scope) {
+      const actual=query.split('&').map(s=>decodeURIComponent(s));
+      const expected=scope.split('&').map(s=>decodeURIComponent(s));
+      const remainder=actual.filter(s=>!expected.includes(s));
+      if (expected.some(s=>actual.filter(v=>v===s).length!==1) ||
+          remainder.length!==2 || remainder.filter(s=>s==='per_page=100').length!==1 ||
+          remainder.filter(s=>/^page=[A-Za-z0-9._~+=-]{1,160}$/.test(s)).length!==1) throw pageError();
     }
     next = link.slice(CANVAS_ORIGIN.length);
   }
@@ -155,7 +164,7 @@ export class CanvasReadSession {
 
   close(): void { this.session.close(); }
 
-  private async json(path: string, endpoint: string = ''): Promise<CanvasReply> {
+  private async json(path: string, endpoint: string = '', scope: string = ''): Promise<CanvasReply> {
     // Only constants and validated nextPage() return values reach this method.
     let response: rcp.Response;
     try { response = await this.session.get(CANVAS_ORIGIN + path); }
@@ -169,18 +178,18 @@ export class CanvasReadSession {
     if (!text) throw Error('Canvas 未返回可读 JSON。');
     const reply = new CanvasReply();
     try { reply.data = JSON.parse(text); } catch { throw Error('Canvas 返回的不是课程接口 JSON。'); }
-    if (endpoint) reply.next = nextPage(response.headers,endpoint);
+    if (endpoint) reply.next = nextPage(response.headers,endpoint,scope);
     return reply;
   }
 
-  private async collect(endpoint: string, initialQuery: string): Promise<unknown[]> {
+  private async collect(endpoint: string, initialQuery: string, scope: string = ''): Promise<unknown[]> {
     let path = endpoint + initialQuery;
     const seen = new Set<string>();
     const rows: unknown[] = [];
     for (let i = 0; i < MAX_PAGES; i++) {
       if (seen.has(path)) throw Error('Canvas 分页发生循环；读取不完整，未导入。');
       seen.add(path);
-      const page = await this.json(path,endpoint);
+      const page = await this.json(path,endpoint,scope);
       if (!Array.isArray(page.data) || page.data.length > 100) throw Error('Canvas 返回无效列表；未导入。');
       for (const value of page.data) rows.push(value);
       if (!page.next) return rows;
@@ -242,6 +251,24 @@ export class CanvasReadSession {
     this.pageCourse = courseId;
     this.offeredPages = out.map(p=>p.id);
     return out;
+  }
+
+  async readCourseCalendar(courseId: number,today: string): Promise<CanvasCalendarRead> {
+    const id=parseCanvasCourseId(courseId);
+    this.pagesEndpoint(id);
+    const result=canvasCalendarBounds(today);
+    const scope='type=event&context_codes%5B%5D=course_'+id.toString()+'&start_date='+result.from+'&end_date='+result.through;
+    const rows=await this.collect('/api/v1/calendar_events','?'+scope+'&per_page=100',scope);
+    const seen=new Set<string>();
+    for(const row of rows) {
+      const event=canvasCalendarRow(row,this.accountId,id,result.from,result.through);
+      if(!event){result.skipped++;continue;}
+      const previous=result.entries.find(v=>v.uid===event.uid);
+      if(previous && JSON.stringify(previous)!==JSON.stringify(event)) throw Error('课程日历出现同 ID 冲突，未导入。');
+      if(!seen.has(event.uid)){result.entries.push(event);seen.add(event.uid);}
+    }
+    result.entries.sort((a,b)=>a.day.localeCompare(b.day)||a.start-b.start||a.uid.localeCompare(b.uid));
+    return result;
   }
 
   async readSyllabus(courseId: number): Promise<CanvasKnowledge> {
