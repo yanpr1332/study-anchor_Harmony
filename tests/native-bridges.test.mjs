@@ -1171,3 +1171,47 @@ test('manual stop while paused never awards points; validates legacy and invalid
   assert.equal(f.focusRemainingSeconds(w,start-1),10800);
   assert.deepEqual([f.focusMinutesStep(1,-10),f.focusMinutesStep(1,1),f.focusMinutesStep(179,10)],[1,2,180]);
 });
+
+
+test('selected planning tasks keep all previewed splits without rescheduling others or mutating input',async()=>{
+ const api=await plannerHarness();
+ const ws=Object.assign(new FakeBackupWorkspace(),{nextId:4,
+   tasks:[{id:1,title:'With splits',date:'2026-12-08',dueMinute:1260,status:'todo',done:false},
+          {id:2,title:'Tomorrow',date:'2026-12-09',dueMinute:1260,status:'todo',done:false}],
+   events:[{id:3,title:'Class',date:'2026-12-08',eventStart:1140,eventDuration:60,eventUid:'ics:outside'}]});
+ const before=JSON.stringify(ws),now=new Date('2026-12-08T17:59:00').getTime();
+ const draft=api.previewLocalPlan(ws,[1,2],1080,1260,120,now);
+ const first=api.commitLocalPlan(ws,draft,[1,2],1080,1260,120,now,[1]);
+ assert.deepEqual(Array.from(first.events.slice(1),b=>[b.planTaskId,b.eventStart,b.eventDuration]),[[1,1080,60],[1,1200,60]]);
+ const second=api.commitLocalPlan(ws,draft,[1,2],1080,1260,120,now,[2]);
+ assert.equal(second.events[1].date,'2026-12-09');
+ assert.equal(second.events[1].eventStart,draft.blocks.find(b=>b.taskId===2).startMinute);
+ for(const ids of [[],[3],[1,1]]) assert.throws(()=>api.commitLocalPlan(ws,draft,[1,2],1080,1260,120,now,ids),/完整待办/);
+ assert.equal(JSON.stringify(ws),before);
+ const undo=api.previewLocalPlanUndo(first,now);
+ assert.throws(()=>api.undoLocalPlan(first,undo,now,false),/确认/);
+ const reverted=api.undoLocalPlan(first,undo,now,true);
+ assert.equal(JSON.stringify(reverted.events),JSON.stringify(ws.events));
+ assert.equal(JSON.stringify(reverted.tasks),JSON.stringify(ws.tasks));
+ assert.equal(api.eligibleLocalPlan(reverted).length,2);
+ assert.equal(first.events.length,3);
+});
+
+test('plan undo is tied to the latest unchanged future local batch and refuses stale confirmations',async()=>{
+ const api=await plannerHarness();
+ const ws=Object.assign(new FakeBackupWorkspace(),{nextId:3,
+   tasks:[{id:1,title:'First',date:'2026-12-08',status:'todo',done:false},{id:2,title:'Next',date:'2026-12-09',status:'todo',done:false}]});
+ const now=new Date('2026-12-08T17:59:00').getTime();
+ const first=api.commitLocalPlan(ws,api.previewLocalPlan(ws,[1],1080,1260,60,now),[1],1080,1260,60,now);
+ const old=api.previewLocalPlanUndo(first,now);
+ const second=api.commitLocalPlan(first,api.previewLocalPlan(first,[2],1080,1260,60,now),[2],1080,1260,60,now);
+ assert.throws(()=>api.undoLocalPlan(second,old,now,true),/预览已变化/);
+ const edited=JSON.parse(JSON.stringify(second));
+ edited.events[1].detail='Manually updated';
+ assert.throws(()=>api.previewLocalPlanUndo(edited,now),/已变更/);
+ assert.throws(()=>api.previewLocalPlanUndo(first,new Date('2026-12-08T18:00:00').getTime()),/已开始/);
+ const result=api.undoLocalPlan(second,api.previewLocalPlanUndo(second,now),now,true);
+ assert.equal(result.events.length,1);
+ assert.equal(result.events[0].planTaskId,1);
+ assert.throws(()=>api.previewLocalPlanUndo(result,now),/没有可撤回/);
+});
