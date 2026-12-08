@@ -9,6 +9,7 @@ import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
+import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
@@ -192,14 +193,14 @@ struct Index {
     this.busy = true;
     try {
       const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        screen === 1 ? ['.csv'] : ['.ics']);
+        screen === 1 ? ['.csv'] : ['.ics'],screen === 1 ? MAX_TASK_CSV_BYTES : 524288);
       if (!picked || this.tab !== screen) return;
-      if (picked.text.length > 120000) throw Error('该导入入口最多支持 120000 字符。');
       if (screen === 1) {
         this.csvOpen = true;
-        this.csv = picked.text;
-        this.previewCSV();
+        this.csv = '';
+        this.previewCSV(picked.text);
       } else {
+        if (picked.text.length > 120000) throw Error('ICS 预览入口最多支持 120000 字符。');
         this.icsOpen = true;
         this.icsText = picked.text;
         this.icsDraft = [];
@@ -418,10 +419,10 @@ struct Index {
     }
   }
 
-  previewCSV(): void {
+  previewCSV(text: string = this.csv): void {
     this.csvPreview = [];
     try {
-      this.csvPreview = readPortableTasks(this.csv);
+      this.csvPreview = readPortableTasks(text);
       this.notice = '已验证 ' + this.csvPreview.length + ' 条，确认后才写入。';
     } catch (error) {
       this.notice = error instanceof Error ? error.message : 'CSV 无效，请使用桌面导出模板。';

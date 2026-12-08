@@ -55,6 +55,9 @@ export function makeTaskFile(tasks: readonly Item[]): TaskFile {
   for (const task of tasks) {
     if (task.canvasKey) continue;
     if (rows.length >= MAX_TASK_CSV_ROWS) throw Error('导出上限为 200 条个人任务，未生成部分文件。');
+    if (/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(task.title + task.detail)) {
+      throw Error('待办包含不支持的控制字符，未生成部分文件。');
+    }
     const input = {
       title: task.title, description: task.detail, dueDate: task.date || null,
       dueMinute: (task.dueMinute ?? -1) === -1 ? null : task.dueMinute,

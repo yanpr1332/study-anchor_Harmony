@@ -45,7 +45,7 @@ async function readSelectedText(uri: string, suffixes: string[], maxBytes: numbe
   try {
     const info = await fileIo.stat(file.fd);
     if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 1 || info.size > maxBytes) {
-      throw Error(maxBytes === 524288 ? '请选择不超过 512 KiB 的非空文本文件。' : '请选择不超过 4 MiB 的非空备份文件。');
+      throw Error('请选择不超过 ' + (maxBytes / 1024) + ' KiB 的非空文本文件。');
     }
     const body = new Uint8Array(info.size);
     let offset: number = 0;
