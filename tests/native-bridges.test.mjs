@@ -1364,3 +1364,32 @@ test('fixed course series updates reject unsupported sources, front-running conf
   assert.throws(()=>f.previewFixedCourseMove(edit,outside.id,'one',0,15,now),/本机重复课程/);
   assert.equal(edit.events[0].eventStart,480);assert.equal(edit.events.at(-1).eventUid,'ics:synthetic');
 });
+
+
+test('optional one-typo search keeps exact matches first and never upgrades an approximation into citation evidence',async()=>{
+ const a=await harness('data/KnowledgeEvidence.ts',{}),c=await harness('data/CardEvidence.ts',{}),
+   m=await harness('data/WorkspaceModel.ts',{});
+ const w=new m.Workspace(),approx=m.newItem(w,'Near','Mitochondrial respiration is measured.','2026-12-08'),
+   exact=m.newItem(w,'Exact','Mitochondrial respiraton appears in this synthetic text.','2026-12-08');
+ approx.sourceFile='near.md';w.notes.push(approx,exact);
+ const hits=a.findKnowledgeEvidence(w.notes,'respiraton',true);
+ assert.deepEqual(Array.from(hits,h=>h.label),['正文匹配','容错建议']);
+ assert.equal(hits[1].note.sourceFile,'near.md');assert.ok(approx.detail.includes(hits[1].excerpt));
+ assert.throws(()=>c.captureCardEvidence(hits[1]),/原文/);
+ assert.equal(a.findKnowledgeEvidence(w.notes,'respiraton').length,1);
+ assert.equal(a.findKnowledgeEvidence([approx],'reaton',true).length,0);
+});
+
+test('bounded typo suggestions keep the correct subtitle cue and support normalized Unicode searches',async()=>{
+ const a=await harness('data/KnowledgeEvidence.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+ const w=new m.Workspace(),caption=m.newItem(w,'Captions',
+   '[00:00:01.000 --> 00:00:02.000]\nFirst caption.\n\n[00:00:07.000 --> 00:00:08.000]\n核糖核酸研究资料。','2026-12-08');
+ caption.sourceFile='Captions.vtt';
+ const hits=a.findKnowledgeEvidence([caption],'核糖核酸研旧',true);
+ assert.equal(hits[0].label,'容错建议');assert.match(hits[0].cue,/00:00:07/);
+ assert.equal(a.findKnowledgeEvidence([caption],'核糖核酸研旧',false).length,0);
+ assert.equal(a.findKnowledgeEvidence([caption],'核棠酸',true).length,0);
+ const notes=Array.from({length:75},(_,i)=>m.newItem(w,'Note '+i,'Mitochondrial respiration.','2026-12-08'));
+ assert.equal(a.findKnowledgeEvidence(notes,'respiraton',true).length,12);
+ assert.equal(a.findKnowledgeEvidence(notes,'x'.repeat(61),true).length,0);
+});
