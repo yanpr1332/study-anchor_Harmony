@@ -29,7 +29,7 @@ import { AgendaDay, MonthCell, MonthWeek, MONTH_WEEKDAYS, weekAgenda, monthAgend
 
 import { CalendarFocus, calendarFocusForDay } from '../data/CalendarFocus';
 
-import { ManualStudyDraft, manualStudyOptions, manualStudyPreview, commitManualStudy } from '../data/ManualStudy';
+import { ManualStudyDraft, manualStudyOptions, manualStudyPreview, commitManualStudy, StudyBlockMove, isLocalStudyBlock, studyBlockClock, previewStudyMove, commitStudyMove } from '../data/ManualStudy';
 
 @Entry
 @Component
@@ -83,6 +83,8 @@ struct Index {
   @State date: string = dayKey(new Date());
   @State calendarView: number = 0;
   @State manualOpen: boolean = false;
+  @State moveBlock: Item | null = null;
+  @State movePreview: StudyBlockMove | null = null;
   @State manualTask: number = 0;
   @State manualDay: string = '';
   @State manualClock: string = '18:00';
@@ -202,6 +204,8 @@ struct Index {
     this.fixedMoveDraft = [];
     this.manualOpen = false;
     this.manualDraft = null;
+    this.moveBlock = null;
+    this.movePreview = null;
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -261,6 +265,7 @@ struct Index {
     if (this.edit === 0 && rows.length >= 300) { this.notice = '此类记录最多 300 条。'; return; }
     let item: Item | undefined = rows.find((row: Item): boolean => row.id === this.edit);
     if (this.edit !== 0 && !item) { this.notice = '此记录已变化，请重新选择。'; return; }
+    if (screen===2 && item && isLocalStudyBlock(item)) {this.notice='请用“改期本段”调整执行时段。';return;}
     const evidence=this.evidenceDraft;
     if (screen===4 && this.edit===0 && evidence && !cardEvidenceCurrent(evidence,next.notes)) {
       this.notice='来源已变化，未保存卡片，请重新选择原文。';
@@ -1121,8 +1126,14 @@ struct Index {
           Button(this.openNote === item.id ? '收起正文' : '查看全文').fontSize(13).backgroundColor(this.green)
             .onClick(() => { this.openNote = this.openNote === item.id ? 0 : item.id; })
         }
-        Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
+        if (this.tab===2 && isLocalStudyBlock(item)) {
+          Button(this.moveBlock?.id===item.id?'取消改期':'改期本段').fontSize(13).backgroundColor('#5D7667')
+            .enabled(!this.busy).onClick(()=>{this.startStudyMove(item);})
+        } else {
+          Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
+        }
       }
+      if (this.tab===2 && this.moveBlock?.id===item.id) { this.studyMovePane() }
       if (this.tab===3 && item.detail.trim()) {
         Button('预览导出此笔记').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
           .onClick(() => { this.openNoteExport(item.id); })
@@ -1257,6 +1268,8 @@ struct Index {
     this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
     this.manualOpen = false;
     this.manualDraft = null;
+    this.moveBlock = null;
+    this.movePreview = null;
   }
 
   openNoteExport(id:number): void {
@@ -1762,6 +1775,8 @@ struct Index {
       this.fixedMoveDraft=[];
       this.manualOpen=false;
       this.manualDraft=null;
+      this.moveBlock=null;
+      this.movePreview=null;
     }
     this.date=day;
     this.calendarView=view;
@@ -1872,11 +1887,13 @@ struct Index {
 
   resetManualDraft(): void {
     this.manualDraft=null;
+    this.movePreview=null;
     this.manualMessage='';
   }
 
   toggleManualStudy(): void {
     this.manualOpen=!this.manualOpen;
+    this.moveBlock=null;
     this.resetManualDraft();
     if (this.manualOpen) {
       this.manualDay=this.calendarDate();
@@ -1910,6 +1927,83 @@ struct Index {
     }
   }
 
+  startStudyMove(item: Item): void {
+    if (this.busy) return;
+    const wasOpen=this.moveBlock?.id===item.id;
+    this.manualOpen=false;
+    this.resetManualDraft();
+    this.moveBlock=wasOpen?null:JSON.parse(JSON.stringify(item)) as Item;
+    if (!wasOpen) {
+      this.manualDay=item.date;
+      this.manualClock=studyBlockClock(item.eventStart);
+      this.manualDuration=item.eventDuration;
+    }
+  }
+
+  makeStudyMove(): void {
+    this.resetManualDraft();
+    if (this.moveBlock===null||this.busy) return;
+    try {
+      this.movePreview=previewStudyMove(this.data,this.moveBlock,this.manualDay,this.manualClock,
+        this.manualDuration,Date.now());
+    } catch(error) {this.manualMessage=error instanceof Error?error.message:'未生成改期预览。';}
+  }
+
+  async saveStudyMove(): Promise<void> {
+    const original=this.moveBlock,preview=this.movePreview;
+    if (this.busy||original===null||preview===null) return;
+    try {
+      const next=commitStudyMove(this.data,original,preview,Date.now(),true);
+      if (await this.save(next,'已调整这一段，待办截止未修改。')) {
+        this.date=preview.day;
+        this.moveBlock=null;
+        this.resetManualDraft();
+      }
+    } catch(error) {
+      this.movePreview=null;
+      this.manualMessage=error instanceof Error?error.message:'未保存改期。';
+    }
+  }
+
+  @Builder manualTimeFields() {
+    Row({space:6}) {
+      TextInput({placeholder:'YYYY-MM-DD',text:this.manualDay}).maxLength(10).layoutWeight(3)
+        .onChange((s:string)=>{this.manualDay=s;this.resetManualDraft();})
+      TextInput({placeholder:'HH:mm',text:this.manualClock}).maxLength(5).layoutWeight(2)
+        .onChange((s:string)=>{this.manualClock=s;this.resetManualDraft();})
+    }.width('100%')
+    Row({space:6}) {
+      ForEach(['08:00','12:00','18:00','20:00'],(clock:string)=>{
+        Button(clock).fontSize(12).padding(3).layoutWeight(1)
+          .backgroundColor(clock===this.manualClock?this.green:'#5D7667')
+          .onClick(()=>{this.manualClock=clock;this.resetManualDraft();})
+      },(clock:string):string=>clock)
+    }.width('100%')
+    Row({space:6}) {
+      Button('−5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration>15)
+        .onClick(()=>{this.manualDuration-=5;this.resetManualDraft();})
+      Text(this.manualDuration+' 分钟').fontSize(13).fontColor(this.ink)
+      Button('+5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration<480)
+        .onClick(()=>{this.manualDuration+=5;this.resetManualDraft();})
+    }.width('100%')
+  }
+
+  @Builder studyMovePane() {
+    Text('只调整此段，不改待办截止').fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.ink)
+    this.manualTimeFields()
+    Button('预览改期').fontSize(13).backgroundColor(this.green).enabled(!this.busy)
+      .onClick(()=>{this.makeStudyMove();})
+    if (this.manualMessage) {Text(this.manualMessage).fontSize(13).fontColor('#923E30')}
+    if (this.movePreview!==null) {
+      Text('原 '+this.movePreview.fromDay+' '+eventTime(this.movePreview.fromStart,this.movePreview.fromDuration))
+        .fontSize(13).fontColor(this.ink)
+      Text('改为 '+this.movePreview.day+' '+eventTime(this.movePreview.start,this.movePreview.duration))
+        .fontSize(13).fontColor(this.ink)
+      Button('确认改期').fontSize(13).backgroundColor(this.green).enabled(!this.busy)
+        .onClick(()=>{this.saveStudyMove();})
+    }
+  }
+
   @Builder manualStudyPane() {
     Button(this.manualOpen?'收起任务执行时间':'+ 安排任务时间').fontSize(13).backgroundColor('#5D7667')
       .enabled(!this.busy).onClick(()=>{this.toggleManualStudy();})
@@ -1924,26 +2018,7 @@ struct Index {
               this.manualTask=manualStudyOptions(this.data)[i]?.id ?? 0;
               this.resetManualDraft();
             })
-          Row({space:6}) {
-            TextInput({placeholder:'YYYY-MM-DD',text:this.manualDay}).maxLength(10).layoutWeight(3)
-              .onChange((s:string)=>{this.manualDay=s;this.resetManualDraft();})
-            TextInput({placeholder:'HH:mm',text:this.manualClock}).maxLength(5).layoutWeight(2)
-              .onChange((s:string)=>{this.manualClock=s;this.resetManualDraft();})
-          }.width('100%')
-          Row({space:6}) {
-            ForEach(['08:00','12:00','18:00','20:00'],(clock:string)=>{
-              Button(clock).fontSize(12).padding(3).layoutWeight(1)
-                .backgroundColor(clock===this.manualClock?this.green:'#5D7667')
-                .onClick(()=>{this.manualClock=clock;this.resetManualDraft();})
-            },(clock:string):string=>clock)
-          }.width('100%')
-          Row({space:6}) {
-            Button('−5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration>15)
-              .onClick(()=>{this.manualDuration-=5;this.resetManualDraft();})
-            Text(this.manualDuration+' 分钟').fontSize(13).fontColor(this.ink)
-            Button('+5 分').fontSize(12).backgroundColor('#5D7667').enabled(this.manualDuration<480)
-              .onClick(()=>{this.manualDuration+=5;this.resetManualDraft();})
-          }.width('100%')
+          this.manualTimeFields()
           Button('预览执行时间').fontSize(13).backgroundColor(this.green)
             .enabled(!this.busy&&this.manualTask>0).onClick(()=>{this.prepareManualStudy();})
           if (this.manualMessage) {
