@@ -118,17 +118,65 @@ export function previewLocalPlan(data: Workspace, selected: number[], low: numbe
 }
 
 export function commitLocalPlan(data: Workspace, draft: LocalPlanDraft, selected: number[], low: number, high: number,
-  minutes: number, now: number): Workspace {
+  minutes: number, now: number, chosen?: number[]): Workspace {
   const latest = previewLocalPlan(data,selected,low,high,minutes,now);
   if (!draft.blocks.length || JSON.stringify(latest) !== JSON.stringify(draft)) {
     throw Error('时间或本机日程已变化，请重新预览。');
   }
-  if (data.events.length+draft.blocks.length > 300) throw Error('本机日历容量不足，未写入。');
+  const ids = chosen ?? Array.from(new Set<number>(draft.blocks.map(b=>b.taskId)));
+  if (!ids.length || new Set<number>(ids).size !== ids.length ||
+      ids.some(id=>!Number.isSafeInteger(id)||!draft.blocks.some(b=>b.taskId===id))) {
+    throw Error('请选择预览中的完整待办，未写入。');
+  }
+  const blocks = draft.blocks.filter(b=>ids.includes(b.taskId));
+  if (data.events.length+blocks.length > 300 || !Number.isSafeInteger(data.nextId+blocks.length)) {
+    throw Error('本机日历容量不足，未写入。');
+  }
   const next=cloneWorkspace(data);
-  for (const b of draft.blocks) {
+  next.planUndo=[];
+  for (const b of blocks) {
     const row=newItem(next,('学习：'+b.title).slice(0,120),'根据本机待办确认的学习时间',b.day);
     row.eventStart=b.startMinute;row.eventDuration=b.durationMinutes;row.planTaskId=b.taskId;
     next.events.push(row);
+    next.planUndo.push(JSON.parse(JSON.stringify(row)) as Item);
   }
+  return next;
+}
+
+/** Only a receipt from a local confirmation can identify the newly written rows.
+ *  Backups and imported calendar data never restore this receipt. */
+export function previewLocalPlanUndo(data: Workspace, now: number): Item[] {
+  const receipt = data.planUndo;
+  if (!Array.isArray(receipt) || !receipt.length || receipt.length > 64) {
+    throw Error('没有可撤回的最近一批本机学习日程。');
+  }
+  if (!Number.isSafeInteger(now) || now <= 0) throw Error('本机时间无效，未撤回。');
+  const seen = new Set<number>();
+  for (const saved of receipt) {
+    if (!saved || !Number.isSafeInteger(saved.id) || saved.id < 1 || seen.has(saved.id) ||
+        !Number.isSafeInteger(saved.planTaskId) || saved.planTaskId < 1 || saved.eventUid ||
+        !Number.isSafeInteger(saved.eventStart) || !Number.isSafeInteger(saved.eventDuration) ||
+        saved.eventStart < 0 || saved.eventDuration < 15 || saved.eventStart + saved.eventDuration > 1440) {
+      throw Error('本机学习日程记录不完整，未撤回。');
+    }
+    seen.add(saved.id);
+    const live = data.events.filter(e=>e.id===saved.id);
+    const start = personalDeadlineInstant(saved.date,saved.eventStart);
+    if (live.length !== 1 || JSON.stringify(live[0]) !== JSON.stringify(saved) ||
+        start === null || start <= now) {
+      throw Error('最近学习日程已变更或已开始，未撤回任何时段。');
+    }
+  }
+  return JSON.parse(JSON.stringify(receipt)) as Item[];
+}
+
+export function undoLocalPlan(data: Workspace, preview: Item[], now: number, confirmed: boolean): Workspace {
+  if (!confirmed) throw Error('请先预览并确认撤回。');
+  const live = previewLocalPlanUndo(data,now);
+  if (JSON.stringify(live) !== JSON.stringify(preview)) throw Error('撤回预览已变化，请重新检查。');
+  const targets = new Set<number>(live.map(r=>r.id));
+  const next=cloneWorkspace(data);
+  next.events=next.events.filter(r=>!targets.has(r.id));
+  next.planUndo=[];
   return next;
 }
