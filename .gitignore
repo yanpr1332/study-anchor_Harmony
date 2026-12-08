@@ -1,0 +1,14 @@
+.idea/
+.hvigor/
+oh_modules/
+build/
+local.properties
+*.hap
+*.app
+*.p12
+*.cer
+*.p7b
+*.jks
+*.log
+*.local.*
+
