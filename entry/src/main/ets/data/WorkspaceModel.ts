@@ -13,6 +13,7 @@ export class Item {
   eventLocation: string = '';
   eventUid: string = '';
   sourceFile: string = '';
+  sourceWeb: string = '';
   canvasKey: string = '';
   priority: string = 'normal';
   status: string = 'todo';
@@ -57,4 +58,3 @@ export function newItem(data: Workspace, title: string, detail: string, date: st
   item.date = date;
   return item;
 }
-

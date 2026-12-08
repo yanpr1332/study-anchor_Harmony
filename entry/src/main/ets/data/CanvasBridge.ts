@@ -1,3 +1,4 @@
+import { extractKnowledgeText } from '../vendor/desktop/knowledge-search-text';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { parseCanvasCourseId,parseCanvasPersonalTokenInput } from '../vendor/desktop/canvas-model';
 
@@ -65,10 +66,23 @@ export class CanvasPreview {
   dueAt: string = '';
 }
 
+export class CanvasPageChoice {
+  id: number = 0;
+  title: string = '';
+}
+
+export class CanvasKnowledge {
+  title: string = '';
+  text: string = '';
+  source: string = '';
+}
+
 export class CanvasReadSession {
   private session: rcp.Session;
   private accountId: number = 0;
   private offered: number[] = [];
+  private pageCourse: number = 0;
+  private offeredPages: number[] = [];
 
   constructor(token: string) {
     const parsed = parseCanvasPersonalTokenInput({ baseUrl: CANVAS_ORIGIN,token });
@@ -117,6 +131,8 @@ export class CanvasReadSession {
 
   async courses(): Promise<CourseChoice[]> {
     this.offered = [];
+    this.pageCourse = 0;
+    this.offeredPages = [];
     this.accountId = 0;
     const profile = (await this.json('/api/v1/users/self/profile')).data;
     if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) throw Error('无法确认 Canvas 账号。');
@@ -134,6 +150,57 @@ export class CanvasReadSession {
     }
     this.offered = out.map(c=>c.id);
     return out;
+  }
+
+  private pagesEndpoint(courseId: number): string {
+    const id = parseCanvasCourseId(courseId);
+    if (this.accountId < 1 || !this.offered.includes(id)) throw Error('请先从本人课程列表选择一门课。');
+    return '/api/v1/courses/' + id.toString() + '/pages';
+  }
+
+  async pages(courseId: number): Promise<CanvasPageChoice[]> {
+    const endpoint = this.pagesEndpoint(courseId);
+    this.pageCourse = 0;
+    this.offeredPages = [];
+    const rows = await this.collect(endpoint,'?published=true&per_page=100');
+    const out: CanvasPageChoice[] = [];
+    for (const value of rows) {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+      const row = value as Record<string,unknown>;
+      if (row.published !== true || row.locked_for_user === true ||
+          typeof row.title !== 'string' || !row.title.trim() ||
+          typeof row.page_id !== 'number' || !Number.isSafeInteger(row.page_id) || row.page_id < 1) continue;
+      const page = new CanvasPageChoice();
+      page.id = row.page_id;
+      page.title = row.title.trim().slice(0,100);
+      if (!out.some(p=>p.id===page.id)) out.push(page);
+    }
+    this.pageCourse = courseId;
+    this.offeredPages = out.map(p=>p.id);
+    return out;
+  }
+
+  async readPage(courseId: number, pageId: number): Promise<CanvasKnowledge> {
+    const endpoint = this.pagesEndpoint(courseId);
+    const id = parseCanvasCourseId(pageId);
+    if (courseId !== this.pageCourse || !this.offeredPages.includes(id)) throw Error('请先从已列出的已发布页面中选择。');
+    // Canvas documents page_id:<number>, which cannot be mistaken for a slug.
+    const path = endpoint + '/page_id:' + id.toString();
+    const value = (await this.json(path)).data;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw Error('Canvas 未返回页面。');
+    const row = value as Record<string,unknown>;
+    if (row.page_id !== id || row.published !== true || row.locked_for_user === true ||
+        typeof row.title !== 'string' || !row.title.trim() || typeof row.body !== 'string' || row.body.length > 200000) {
+      throw Error('页面未发布、无权限、数据不符或正文过大，未导入。');
+    }
+    const result = new CanvasKnowledge();
+    result.text = extractKnowledgeText('html',row.body);
+    if (!result.text.trim() || result.text.length > 40000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(result.text)) {
+      throw Error('该页无可保存的纯文本或超过 40000 字符。');
+    }
+    result.title = row.title.trim().slice(0,80);
+    result.source = CANVAS_ORIGIN + path;
+    return result;
   }
 
   async assignments(courseId:number): Promise<CanvasPreview[]> {
