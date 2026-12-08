@@ -1393,3 +1393,41 @@ test('bounded typo suggestions keep the correct subtitle cue and support normali
  assert.equal(a.findKnowledgeEvidence(notes,'respiraton',true).length,12);
  assert.equal(a.findKnowledgeEvidence(notes,'x'.repeat(61),true).length,0);
 });
+
+test('week follows Monday through Sunday across the year and DST without time arithmetic',async()=>{
+  const a=await harness('data/WeekAgenda.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  const dates=day=>Array.from(a.weekAgenda(w,day),r=>r.day);
+  assert.deepEqual(dates('2027-01-01'),
+    ['2026-12-28','2026-12-29','2026-12-30','2026-12-31','2027-01-01','2027-01-02','2027-01-03']);
+  assert.deepEqual(dates('2026-03-08'),
+    ['2026-03-02','2026-03-03','2026-03-04','2026-03-05','2026-03-06','2026-03-07','2026-03-08']);
+  assert.deepEqual(dates('2026-11-01'),
+    ['2026-10-26','2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31','2026-11-01']);
+  assert.equal(dates('2026-02-30').length,0);
+});
+test('week displays only matching dates with time-ordered entries; never changes original records',async()=>{
+  const a=await harness('data/WeekAgenda.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), day='2026-12-08';
+  const add=(list,title,date,minute,kind)=>{
+    const r=m.newItem(w,title,'kept',date);r[kind]=minute;list.push(r);return r;
+  };
+  add(w.events,'Afternoon',day,780,'eventStart');
+  add(w.events,'Unknown',day,-1,'eventStart');
+  add(w.events,'All-day',day,0,'eventStart').eventDuration=1440;
+  add(w.events,'Morning',day,480,'eventStart');
+  add(w.events,'Other week','2026-12-15',480,'eventStart');
+  add(w.tasks,'No exact time',day,-1,'dueMinute');
+  add(w.tasks,'Evening',day,1080,'dueMinute');
+  add(w.tasks,'Morning task',day,480,'dueMinute');
+  add(w.tasks,'Undated','',0,'dueMinute');
+  add(w.tasks,'Upcoming','2026-12-13',360,'dueMinute');
+  const before=JSON.stringify(w);
+  const week=a.weekAgenda(w,day);
+  assert.deepEqual(Array.from(week[1].events,r=>r.title),['Unknown','All-day','Morning','Afternoon']);
+  assert.deepEqual(Array.from(week[1].tasks,r=>r.title),['Morning task','Evening','No exact time']);
+  assert.equal(week[6].tasks[0].title,'Upcoming');
+  assert.equal(week[0].events.length,0);
+  assert.equal(a.weekAgenda(w,'2026-12-15')[1].events[0].title,'Other week');
+  assert.equal(JSON.stringify(w),before);
+});
