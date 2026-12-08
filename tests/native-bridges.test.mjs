@@ -1536,3 +1536,42 @@ test('manual study rejects stale preview, invalid minute, overlaps, past and ine
   assert.throws(()=>a.manualStudyPreview(w,t.id,day,'10:00',15,now),/不可选/);
   assert.equal(w.events.length,1);
 });
+
+test('single execution reschedule keeps local identity, task and sibling; expires only affected undo',async()=>{
+  const a=await harness('data/ManualStudy.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(), day='2026-12-08',now=new Date(2026,11,8,8).getTime();
+  const t=m.newItem(w,'Synthetic task','', '2026-12-10');w.tasks.push(t);t.dueMinute=540;
+  const row=m.newItem(w,'Study block A','Plan text',day);row.eventStart=1200;row.eventDuration=30;row.planTaskId=t.id;
+  const sibling=m.newItem(w,'Study block B','Keep',day);sibling.eventStart=1230;sibling.eventDuration=30;sibling.planTaskId=t.id;
+  w.events.push(row,sibling);w.points=7;w.planUndo=[JSON.parse(JSON.stringify(sibling))];
+  const p=a.previewStudyMove(w,row,'2026-12-09','18:15',45,now);
+  assert.equal(p.fromStart,1200);assert.equal(p.fromDuration,30);
+  const moved=a.commitStudyMove(w,row,p,now,true);
+  assert.equal(moved.events[0].id,row.id);assert.equal(moved.events[0].planTaskId,t.id);
+  assert.equal(moved.events[0].date,'2026-12-09');
+  assert.deepEqual([moved.events[0].eventStart,moved.events[0].eventDuration],[1095,45]);
+  assert.equal(JSON.stringify(moved.events[1]),JSON.stringify(sibling));
+  assert.equal(JSON.stringify(moved.tasks),JSON.stringify(w.tasks));assert.equal(moved.points,7);
+  assert.equal(moved.planUndo.length,1);assert.equal(w.events[0].eventStart,1200);
+  w.planUndo.push(JSON.parse(JSON.stringify(row)));
+  assert.equal(a.commitStudyMove(w,row,p,now,true).planUndo.length,0);
+});
+test('single execution reschedule refuses foreign, immaterial, stale, started or conflicting changes',async()=>{
+  const a=await harness('data/ManualStudy.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),day='2026-12-08',now=new Date(2026,11,8,8).getTime();
+  const row=m.newItem(w,'One','',day);row.eventStart=1200;row.eventDuration=30;row.planTaskId=55;w.events.push(row);
+  const expected=JSON.parse(JSON.stringify(row));
+  const p=a.previewStudyMove(w,expected,day,'18:00',30,now);
+  assert.throws(()=>a.commitStudyMove(w,expected,p,now,false),/确认/);
+  assert.throws(()=>a.previewStudyMove(w,expected,day,'20:00',30,now),/没有变化/);
+  const privateCourse=m.newItem(w,'Synthetic course','',day);privateCourse.eventStart=1080;
+  privateCourse.eventDuration=30;w.events.push(privateCourse);
+  assert.throws(()=>a.commitStudyMove(w,expected,p,now,true),/冲突/);
+  row.detail='changed';
+  assert.throws(()=>a.commitStudyMove(w,expected,p,now,true),/已变化/);
+  assert.throws(()=>a.previewStudyMove(w,row,'2026-12-09','18:00',30,new Date(2026,11,8,20).getTime()),/已经开始/);
+  row.eventUid='foreign';assert.equal(a.isLocalStudyBlock(row),false);
+  assert.throws(()=>a.previewStudyMove(w,row,day,'18:00',30,now),/不可调整/);
+  row.eventUid='';row.fixedSeriesId=7;assert.equal(a.isLocalStudyBlock(row),false);
+  assert.equal(w.events[0].eventStart,1200);
+});
