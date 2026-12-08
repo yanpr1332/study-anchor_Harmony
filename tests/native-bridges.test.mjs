@@ -1057,3 +1057,65 @@ test('EML fails closed for malformed encodings, missing boundaries, attachments 
     plain+'\n'+ 'a'.repeat(40001)
   ]) assert.throws(()=>localEmailKnowledge(raw),/不支持/);
 });
+
+
+const annURL='https://oc.sjtu.edu.cn/api/v1/announcements';
+const annNow=Date.UTC(2026,11,8,8);
+const annQuery='?context_codes%5B%5D=course_32&start_date=2026-11-08T08%3A00%3A00Z&end_date=2026-12-08T08%3A00%3A00Z&active_only=true&per_page=100';
+const annRow={id:123,context_code:'course_32',posted_at:'2026-12-08T02:03:04Z',delayed_post_at:null,
+  title:'Study update', message:'<p>First &amp; second</p><script>hidden()</script><p><a href="https://external.invalid">Read</a></p>',
+  author:{display_name:'Unneeded personal data'},attachments:[{url:'https://attachment.invalid'}],html_url:'https://spoof.invalid'};
+
+test('course announcements list only the selected active scope; keep bounded inert text and ignore private metadata',async()=>{
+  const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Course'}]],[200,
+    [annRow,{...annRow,id:124,context_code:'group_32'},{...annRow,id:125,delayed_post_at:'2026-12-09T00:00:00Z'},
+      {...annRow,id:126,posted_at:'2026-10-01T00:00:00Z'}, {...annRow,id:127,locked_for_user:true}],
+    {Link:'<'+annURL+annQuery+'&page=2>; rel="next"'}],
+    [200,[annRow,{...annRow,id:128,posted_at:'2026-12-08T01:00:00Z',message:'Plain &amp; readable'}]]]);
+  const read=new c.api.CanvasReadSession('synthetic-only');
+  await assert.rejects(read.announcements(32,annNow),/本人课程/);
+  await read.courses();
+  await assert.rejects(read.announcements(33,annNow),/本人课程/);
+  const found=await read.announcements(32,annNow);
+  assert.equal(c.calls[2],annURL+annQuery);assert.equal(c.calls[3],annURL+annQuery+'&page=2');
+  assert.equal(c.calls.length,4);
+  assert.equal(found.skipped,4);assert.equal(found.entries.length,2);
+  assert.equal(found.entries[0].id,123);
+  assert.match(found.entries[0].text,/First & second[\s\n]+Read/);
+  const display=JSON.stringify(found);
+  assert.doesNotMatch(display,/hidden|spoof|Unneeded|external|attachment/);
+  assert.equal(found.entries[0].source,'https://oc.sjtu.edu.cn/api/v1/courses/32/discussion_topics/123');
+});
+
+test('course announcements reject changed pagination bounds, cross-origin scope and duplicate divergence before save',async()=>{
+  const changed=[
+    annURL+annQuery.replace('course_32','course_99'),
+    annURL+annQuery.replace('active_only=true','active_only=false'),
+    annURL+annQuery.replace('11-08','01-01'),
+    annURL+annQuery+'&include%5B%5D=sections',
+    'https://offsite.invalid/api/v1/announcements'+annQuery,
+  ];
+  for (const url of changed) {
+    const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Course'}]],
+      [200,[annRow],{Link:'<'+url+'&page=2>; rel=next'}]]);
+    const read=new c.api.CanvasReadSession('synthetic-only');await read.courses();
+    await assert.rejects(read.announcements(32,annNow),/分页/);
+    assert.equal(c.calls.length,3);
+  }
+  const c=await canvas([[200,{id:7}],[200,[{id:32,name:'Course'}]],
+    [200,[annRow,{...annRow,message:'Conflicting text'}]]]);
+  const read=new c.api.CanvasReadSession('synthetic-only');await read.courses();
+  await assert.rejects(read.announcements(32,annNow),/同 ID 冲突/);
+});
+
+test('study backup admits only canonical announcement provenance, never credentials or arbitrary paths',async()=>{
+  const b=await harness('data/StudyBackup.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),note=m.newItem(w,'Study update','First and second','2026-12-08');
+  const source='https://oc.sjtu.edu.cn/api/v1/courses/32/discussion_topics/123';
+  note.sourceWeb=source;w.notes.push(note);
+  const snapshot=b.makeStudyBackup(w);
+  assert.equal(b.readStudyBackup(JSON.stringify(snapshot)).notes[0].sourceWeb,source);
+  for (const untrusted of [source+'?access_token=never',source+'/entries',source.replace('oc.sjtu.edu.cn','example.invalid')]) {
+    assert.throws(()=>b.readStudyBackup(JSON.stringify({...snapshot,notes:[{...snapshot.notes[0],sourceWeb:untrusted}]})),/未导入/);
+  }
+});
