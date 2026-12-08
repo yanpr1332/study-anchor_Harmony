@@ -204,13 +204,15 @@ struct Index {
 
   async pickKnowledgeBatch(): Promise<void> {
     if (!this.ready || this.busy || this.tab !== 3) return;
-    this.knowledgeBatch = null;
+    const previous = this.knowledgeBatch;
+    const count = previous ? previous.files.length : 0;
+    if (count >= KNOWLEDGE_BATCH_LIMIT) return;
     this.busy = true;
     try {
       const files = await selectTexts(this.getUIContext().getHostContext() as common.UIAbilityContext,
-        ['.md','.txt','.srt','.vtt'],KNOWLEDGE_BATCH_LIMIT);
+        ['.md','.txt','.srt','.vtt'],KNOWLEDGE_BATCH_LIMIT-count);
       if (!files.length || this.tab !== 3) return;
-      const prepared: KnowledgeFile[] = [];
+      const prepared: KnowledgeFile[] = previous ? previous.files.slice() : [];
       for (const picked of files) {
         try { prepared.push(prepareKnowledge(picked.name,picked.suffix,picked.text)); }
         catch (error) {
@@ -577,7 +579,8 @@ struct Index {
   }
 
   @Builder knowledgeImport() {
-    Button('选择知识文件（最多 8 份）').backgroundColor(this.green).enabled(!this.busy)
+    Button(this.knowledgeBatch ? '继续选择文件' : '选择知识文件（最多 8 份）').backgroundColor(this.green)
+      .enabled(!this.busy && (!this.knowledgeBatch || this.knowledgeBatch.files.length < KNOWLEDGE_BATCH_LIMIT))
       .onClick(() => { this.pickKnowledgeBatch(); })
     Text('MD / TXT / SRT / VTT · 仅所选文件').fontSize(12).fontColor('#375749')
     if (this.knowledgeBatch !== null) {
