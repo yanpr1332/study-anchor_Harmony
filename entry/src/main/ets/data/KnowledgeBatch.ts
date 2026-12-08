@@ -1,3 +1,4 @@
+import { localEmailKnowledge } from './EmailKnowledge';
 import { localHtmlKnowledge } from './HtmlKnowledge';
 import { knowledgeTranscript } from './TranscriptBridge';
 import { Item, Workspace, cloneWorkspace, newItem } from './WorkspaceModel';
@@ -23,10 +24,11 @@ export class KnowledgeBatch {
 
 export function prepareKnowledge(name: string, suffix: string, raw: string): KnowledgeFile {
   if (name.length > 200 || /[\\/\x00-\x1F\x7F]/.test(name) ||
-      !name.toLowerCase().endsWith(suffix) || !['.md','.txt','.srt','.vtt','.html','.htm'].includes(suffix)) {
+      !name.toLowerCase().endsWith(suffix) || !['.md','.txt','.srt','.vtt','.html','.htm','.eml'].includes(suffix)) {
     throw Error('文件名或类型不受支持。');
   }
   const body = suffix === '.html' || suffix === '.htm' ? localHtmlKnowledge(raw) :
+    suffix === '.eml' ? localEmailKnowledge(raw) :
     suffix === '.srt' || suffix === '.vtt' ? knowledgeTranscript(raw,suffix) : raw;
   if (!body.trim() || body.length > MAX_PER_NOTE) throw Error('正文为空或超过 40000 字符。');
   return new KnowledgeFile(name,body);
