@@ -12,8 +12,8 @@ import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FIL
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
-import { captureCardEvidence, cardEvidenceCurrent, assertEvidenceForGrade } from '../data/CardEvidence';
-import { CardEvidence } from '../data/WorkspaceModel';
+import { captureCardEvidence, cardEvidenceCurrent, assertEvidenceForGrade, replaceCardEvidence } from '../data/CardEvidence';
+import { CardEvidence, EvidenceArchive } from '../data/WorkspaceModel';
 import { EvidenceHit, findKnowledgeEvidence, firstKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { RewardOffer } from '../data/WorkspaceModel';
 import { RewardQuote, availableRewards, saveRewardOffer, toggleRewardOffer, quoteReward, commitReward } from '../data/VirtualRewards';
@@ -74,6 +74,10 @@ struct Index {
   @State reviewToday: string = dayKey(new Date());
   @State reviewUpcoming: boolean = false;
   @State evidenceDraft: CardEvidence | null = null;
+  @State repairCardId: number = 0;
+  @State repairEvidence: CardEvidence | null = null;
+  @State repairHistoryId: number = 0;
+  private repairCardRevision: number = 0;
   @State reviewTarget: number = 0;
   @State reviewDate: string = '';
   private reviewExpected: number = 0;
@@ -169,6 +173,9 @@ struct Index {
     this.reveal = 0;
     this.reviewTarget = 0;
     this.evidenceDraft = null;
+    this.repairCardId=0;
+    this.repairEvidence=null;
+    this.repairHistoryId=0;
   }
 
   list(data: Workspace, screen: number): Item[] {
@@ -702,6 +709,47 @@ struct Index {
     }
   }
 
+  beginEvidenceRepair(card: Item): void {
+    this.repairCardId=this.repairCardId===card.id ? 0 : card.id;
+    this.repairCardRevision=reviewRevision(card);
+    this.repairEvidence=null;
+    this.repairHistoryId=0;
+    this.reviewTarget=0;
+    this.reveal=0;
+  }
+
+  repairSources(): Item[] {
+    return this.data.notes.filter((r:Item):boolean=>r.detail.trim().length>0);
+  }
+
+  repairOptions(): SelectOption[] {
+    return this.repairSources().map((r:Item):SelectOption=>({value:r.title}));
+  }
+
+  previewEvidenceRepair(index: number): void {
+    const note=this.repairSources()[index];
+    this.repairEvidence=null;
+    if(!note||this.busy) return;
+    try {
+      this.repairEvidence=captureCardEvidence(firstKnowledgeEvidence(note));
+      this.notice='';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未预览到原文。'; }
+  }
+
+  async confirmEvidenceRepair(): Promise<void> {
+    const draft=this.repairEvidence;
+    if(!draft||this.busy) return;
+    const next=cloneWorkspace(this.data);
+    const card=next.cards.find((r:Item):boolean=>r.id===this.repairCardId);
+    if(!card) {this.notice='卡片已经不存在。';return;}
+    try {
+      replaceCardEvidence(card,next.notes,draft,this.repairCardRevision,true,Date.now());
+      if(await this.save(next,'已更换原文，问答和复习进度未改。')){
+        this.repairCardId=0;this.repairEvidence=null;this.repairHistoryId=card.id;
+      }
+    } catch (error) {this.notice=error instanceof Error ? error.message : '未更换引用。';}
+  }
+
   async grade(item: Item, remembered: boolean): Promise<void> {
     if (this.busy) return;
     const next = cloneWorkspace(this.data);
@@ -923,8 +971,43 @@ struct Index {
         Button('按开头摘录制卡').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
           .onClick(() => { this.draftEvidenceCard(firstKnowledgeEvidence(item),true); })
       }
-      if (this.tab === 4) { this.reviewControls(item) }
+      if (this.tab === 4) {
+        this.reviewControls(item)
+        if (item.cardEvidence) { this.repairControls(item) }
+      }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
+  }
+
+  @Builder repairControls(card: Item) {
+    Row({space:6}) {
+      Button(this.repairCardId===card.id ? '取消更换' : '更换原文引用').fontSize(12)
+        .backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.beginEvidenceRepair(card); })
+      if ((card.evidenceArchives ?? []).length>0) {
+        Button(this.repairHistoryId===card.id ? '收起引用历史' : '看旧引用').fontSize(12).backgroundColor('#5D7667')
+          .onClick(() => { this.repairHistoryId=this.repairHistoryId===card.id ? 0 : card.id; })
+      }
+    }.width('100%')
+    if (this.repairCardId===card.id && card.cardEvidence) {
+      Text('原引用：'+card.cardEvidence.source+'\n'+card.cardEvidence.excerpt+
+        (card.cardEvidence.cue ? '\n'+card.cardEvidence.cue : '')).fontSize(12).fontColor('#375749')
+      Text('当前答案：'+card.detail).fontSize(12).fontColor(this.ink)
+      if (this.repairSources().length>0) {
+        Select(this.repairOptions()).value('选择本机笔记').width('100%').enabled(!this.busy)
+          .onSelect((index:number) => {this.previewEvidenceRepair(index);})
+      } else { Text('请先通过知识页导入原文。').fontSize(12).fontColor('#375749') }
+      if(this.repairEvidence!==null) {
+        Text('新引用：'+this.repairEvidence.source+'\n'+this.repairEvidence.excerpt+
+          (this.repairEvidence.cue ? '\n'+this.repairEvidence.cue : '')).fontSize(13).fontColor(this.ink)
+        Button('确认新原文支持现有答案').fontSize(12).backgroundColor(this.green).enabled(!this.busy)
+          .onClick(() => {this.confirmEvidenceRepair();})
+      }
+    }
+    if (this.repairHistoryId===card.id) {
+      ForEach(card.evidenceArchives ?? [],(old:EvidenceArchive) => {
+        Text('旧引用 · '+dayKey(new Date(old.archivedAt))+' · '+old.source+'\n'+old.excerpt+
+          (old.cue ? '\n'+old.cue : '')).fontSize(12).fontColor('#375749')
+      },(old:EvidenceArchive,index:number):string=>index.toString()+':'+old.archivedAt.toString())
+    }
   }
 
   @Builder reviewControls(item: Item) {
@@ -1284,9 +1367,9 @@ struct Index {
       Text('按设备本地日期复习 · ' + this.reviewToday).fontColor('#375749')
       Row({space:8}) {
         Button('今日到期').layoutWeight(1).backgroundColor(!this.reviewUpcoming ? this.green : '#5D7667')
-          .onClick(() => { this.reviewUpcoming=false; this.reviewTarget=0; this.reveal=0; })
+          .onClick(() => { this.reviewUpcoming=false; this.reviewTarget=0; this.reveal=0; this.repairCardId=0; this.repairHistoryId=0; })
         Button('之后复习').layoutWeight(1).backgroundColor(this.reviewUpcoming ? this.green : '#5D7667')
-          .onClick(() => { this.reviewUpcoming=true; this.reviewTarget=0; this.reveal=0; })
+          .onClick(() => { this.reviewUpcoming=true; this.reviewTarget=0; this.reveal=0; this.repairCardId=0; this.repairHistoryId=0; })
       }.width('100%')
     }
     if (this.tab === 3) { this.knowledgeImport() }

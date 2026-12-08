@@ -944,3 +944,45 @@ test('study backup preserves citation text but never remaps a foreign local note
   assert.equal(restored.cards[0].cardEvidence.excerpt,'Exact excerpt');
   assert.throws(()=>e.assertEvidenceForGrade(restored.cards[0],restored.notes),/不能评分/);
 });
+
+test('explicit card evidence repair keeps the old snapshot, answer, date and existing streak',async()=>{
+  const e=await harness('data/CardEvidence.ts',{}),k=await harness('data/KnowledgeEvidence.ts',{}),
+    m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace(),card=m.newItem(w,'Prompt','Recorded answer','2026-12-09');
+  card.checks=3;card.lastReviewDay='2026-12-08';card.cardEvidence=new m.CardEvidence();
+  card.cardEvidence.source='Detached source';card.cardEvidence.excerpt='Old text';
+  const source=m.newItem(w,'Local note','Recorded answer','2026-12-08');w.notes.push(source);
+  const preview=e.captureCardEvidence(k.firstKnowledgeEvidence(source));
+  const now=Date.UTC(2026,11,8,10);
+  assert.throws(()=>e.replaceCardEvidence(card,w.notes,preview,0,false,now),/确认/);
+  assert.throws(()=>e.replaceCardEvidence(card,w.notes,preview,1,true,now),/卡片已经变化/);
+  source.knowledgeRevision=1;
+  assert.throws(()=>e.replaceCardEvidence(card,w.notes,preview,0,true,now),/新原文已变化/);
+  assert.equal(card.evidenceArchives,undefined);
+  const fresh=e.captureCardEvidence(k.firstKnowledgeEvidence(source));
+  e.replaceCardEvidence(card,w.notes,fresh,0,true,now);
+  assert.equal(card.title,'Prompt');assert.equal(card.detail,'Recorded answer');assert.equal(card.date,'2026-12-09');
+  assert.equal(card.checks,3);assert.equal(card.lastReviewDay,'2026-12-08');
+  assert.equal(card.evidenceArchives[0].source,'Detached source');assert.equal(card.evidenceArchives[0].excerpt,'Old text');
+  assert.equal(card.evidenceArchives[0].archivedAt,now);assert.equal(card.reviewRevision,1);
+  e.assertEvidenceForGrade(card,w.notes);
+  assert.throws(()=>e.replaceCardEvidence(card,w.notes,fresh,1,true,now),/没有变化/);
+});
+
+test('card evidence history is bounded and not mixed into exported note IDs',async()=>{
+  const e=await harness('data/CardEvidence.ts',{}),k=await harness('data/KnowledgeEvidence.ts',{}),
+    m=await harness('data/WorkspaceModel.ts',{}),b=await harness('data/StudyBackup.ts',{});
+  const w=new m.Workspace(),card=m.newItem(w,'Prompt','Answer','2026-12-08');
+  const a=m.newItem(w,'A','Original A','2026-12-08'),alt=m.newItem(w,'B','Different B','2026-12-08');
+  w.cards.push(card);w.notes.push(a,alt);
+  card.cardEvidence=e.captureCardEvidence(k.firstKnowledgeEvidence(a));
+  for(let i=0;i<20;i++){
+    const draft=e.captureCardEvidence(k.firstKnowledgeEvidence(i%2===0?alt:a));
+    e.replaceCardEvidence(card,w.notes,draft,i,true,Date.UTC(2026,11,8,10)+i);
+  }
+  assert.equal(card.evidenceArchives.length,10);
+  assert.equal(card.evidenceArchives[0].excerpt,'Different B');
+  const backup=b.makeStudyBackup(w);
+  assert.equal(backup.cards[0].cardEvidence.noteId,0);
+  assert.equal(backup.cards[0].evidenceArchives,undefined);
+});

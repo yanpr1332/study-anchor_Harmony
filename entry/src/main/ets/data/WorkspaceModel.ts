@@ -8,6 +8,13 @@ export class CardEvidence {
   cue: string = '';
 }
 
+export class EvidenceArchive {
+  excerpt: string = '';
+  source: string = '';
+  cue: string = '';
+  archivedAt: number = 0;
+}
+
 export class Item {
   id: number = 0;
   title: string = '';
@@ -18,6 +25,7 @@ export class Item {
   lastReviewDay?: string;
   knowledgeRevision?: number;
   cardEvidence?: CardEvidence;
+  evidenceArchives?: EvidenceArchive[];
   reviewRevision?: number;
   redemptionRewardId?: number;
   rewardCost?: number;
