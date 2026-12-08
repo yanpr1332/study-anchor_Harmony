@@ -1,0 +1,35 @@
+name: Harmony local regression
+
+on:
+  push:
+    branches:
+      - main
+      - chore/harmony-native-ci
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hyperlocal-harmony-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge-regression:
+    name: Offline bridge tests (Node 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Select Node 24
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run offline regression suite
+        run: node --experimental-vm-modules --test tests/native-bridges.test.mjs
