@@ -1,5 +1,6 @@
 import { extractKnowledgeText } from '../vendor/desktop/knowledge-search-text';
 import { CanvasCalendarRead, canvasCalendarBounds, canvasCalendarRow } from './CanvasCalendar';
+import { validDay } from './WorkspaceModel';
 import { localHtmlKnowledge } from './HtmlKnowledge';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { parseCanvasCourseId,parseCanvasPersonalTokenInput } from '../vendor/desktop/canvas-model';
@@ -142,6 +143,23 @@ export class CanvasKnowledge {
   source: string = '';
 }
 
+export class CanvasAnnouncement extends CanvasKnowledge {
+  id: number = 0;
+  postedAt: string = '';
+}
+
+export class CanvasAnnouncementList {
+  entries: CanvasAnnouncement[] = [];
+  skipped: number = 0;
+}
+
+function announcementInstant(value: unknown): number {
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
+      !validDay(value.slice(0,10))) return NaN;
+  return Date.parse(value);
+}
+
 export class CanvasReadSession {
   private session: rcp.Session;
   private accountId: number = 0;
@@ -268,6 +286,66 @@ export class CanvasReadSession {
       if(!seen.has(event.uid)){result.entries.push(event);seen.add(event.uid);}
     }
     result.entries.sort((a,b)=>a.day.localeCompare(b.day)||a.start-b.start||a.uid.localeCompare(b.uid));
+    return result;
+  }
+
+  async announcements(courseId: number, now: number = Date.now()): Promise<CanvasAnnouncementList> {
+    const id = parseCanvasCourseId(courseId);
+    this.pagesEndpoint(id);
+    const through = Math.floor(now / 1000) * 1000;
+    const from = through - 30 * 86400000;
+    if (!Number.isFinite(through) || !Number.isFinite(new Date(through).getTime()) ||
+        !Number.isFinite(new Date(from).getTime())) throw Error('本机时钟无效，未读取课程公告。');
+    const start = new Date(from).toISOString().replace('.000Z','Z');
+    const end = new Date(through).toISOString().replace('.000Z','Z');
+    const scope = 'context_codes%5B%5D=course_' + id.toString() + '&start_date=' + encodeURIComponent(start) +
+      '&end_date=' + encodeURIComponent(end) + '&active_only=true';
+    const rows = await this.collect('/api/v1/announcements','?'+scope+'&per_page=100',scope);
+    const result = new CanvasAnnouncementList();
+    let textSize = 0;
+    for (const value of rows) {
+      const row = canvasRecord(value);
+      const posted = announcementInstant(row?.posted_at);
+      if (!row || row.context_code !== 'course_' + id.toString() || !Number.isFinite(posted) || posted < from ||
+          posted > through || row.published === false || row.is_announcement === false ||
+          (row.workflow_state !== undefined && row.workflow_state !== 'active') ||
+          !notLocked(row.locked_for_user) || !allowedTime(row.delayed_post_at,through,true) ||
+          !allowedTime(row.unlock_at,through,true) || !allowedTime(row.lock_at,through,false) ||
+          typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id < 1 ||
+          typeof row.title !== 'string' || !row.title.trim() || /[\x00-\x1F\x7F]/.test(row.title) ||
+          typeof row.message !== 'string' || !row.message.trim() || row.message.length > 131072) {
+        result.skipped++;
+        continue;
+      }
+      let text = '';
+      try {
+        text = /<[a-zA-Z!/]/.test(row.message) ? localHtmlKnowledge(row.message) :
+          extractKnowledgeText('html',row.message);
+      } catch {
+        result.skipped++;
+        continue;
+      }
+      if (!text.trim() || text.length > 40000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(text)) {
+        result.skipped++;
+        continue;
+      }
+      const draft = new CanvasAnnouncement();
+      draft.id = row.id;
+      draft.title = '课程公告：' + row.title.trim().slice(0,75);
+      draft.postedAt = new Date(posted).toISOString();
+      draft.text = text;
+      // Never use a server URL or contributor metadata as a request or citation.
+      draft.source = CANVAS_ORIGIN + '/api/v1/courses/' + id.toString() + '/discussion_topics/' + row.id.toString();
+      const previous = result.entries.find(entry=>entry.id===draft.id);
+      if (previous) {
+        if (JSON.stringify(previous) !== JSON.stringify(draft)) throw Error('课程公告出现同 ID 冲突，未导入。');
+        continue;
+      }
+      textSize += text.length;
+      if (result.entries.length >= 100 || textSize > 400000) throw Error('课程公告超出本次容量，未导入。');
+      result.entries.push(draft);
+    }
+    result.entries.sort((a,b)=>b.postedAt.localeCompare(a.postedAt)||b.id-a.id);
     return result;
   }
 
