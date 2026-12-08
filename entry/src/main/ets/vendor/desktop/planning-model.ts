@@ -1,0 +1,200 @@
+import type { LocalTask } from "./local-model";
+import { isActiveTask,parseTaskId } from "./local-model";
+
+export const MAX_PLAN_SELECTION=64;
+
+export interface DailyRest {start:string;end:string}
+
+export interface PlanningSettings {
+  startDate: string;
+  days: number;
+  dailyStart: string;
+  dailyEnd: string;
+  minutesPerTask: number;
+  dailyRest?:DailyRest;
+}
+export interface PlanBlock {
+  id: string;
+  taskId: string;
+  taskTitle: string;
+  taskUpdatedAt: string;
+  taskDueDate: string | null;
+  day: string;
+  startMinute: number;
+  durationMinutes: number;
+  rationale: string;
+  state: "proposed" | "applied";
+  batchId: string | null;
+}
+export interface PlanProposal {
+  id: string;
+  createdAt: string;
+  settings: PlanningSettings;
+  blocks: PlanBlock[];
+  skipped: { taskId: string; reason: string }[];
+}
+export interface AppliedPlanBatch {
+  id: string;
+  appliedAt: string;
+  blocks: PlanBlock[];
+}
+export interface PlanEdit {
+  blockId: string;
+  day: string;
+  startMinute: number;
+}
+export interface ApplyPlanRequest {
+  proposalId: string;
+  blockIds: string[];
+  edits: PlanEdit[];
+}
+
+/** A user's manual schedule is separate from the task's due date. */
+export interface ManualBlockInput {
+  taskId: string;
+  day: string;
+  startMinute: number;
+  durationMinutes: number;
+}
+export type ScheduleSlot=Pick<PlanBlock,"day"|"startMinute"|"durationMinutes">;
+export interface CommittedBlockEditInput extends ScheduleSlot {
+  blockId: string;
+  /** Reject stale moves and undo when this block no longer occupies the expected slot. */
+  expected?:ScheduleSlot;
+}
+export function parseManualBlockInput(raw:unknown):ManualBlockInput {
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid manual schedule");
+  const x=raw as Record<string,unknown>;
+  if(Object.keys(x).sort().join(",")!=="day,durationMinutes,startMinute,taskId")
+    throw Error("Unexpected manual schedule field");
+  const taskId=parseTaskId(x.taskId);
+  return {...parseScheduleSlot(x.day,x.startMinute,x.durationMinutes),taskId};
+}
+export function parseCommittedBlockEdit(raw:unknown):CommittedBlockEditInput {
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid schedule update");
+  const x=raw as Record<string,unknown>;
+  const fields=Object.keys(x).sort().join(",");
+  if(fields!=="blockId,day,durationMinutes,startMinute"&&
+    fields!=="blockId,day,durationMinutes,expected,startMinute")
+    throw Error("Unexpected schedule update field");
+  let expected:ScheduleSlot|undefined;
+  if(fields.includes("expected")){
+    if(!x.expected||typeof x.expected!=="object"||Array.isArray(x.expected)||
+      Object.keys(x.expected).sort().join(",")!=="day,durationMinutes,startMinute")
+      throw Error("Invalid expected study block slot");
+    const before=x.expected as Record<string,unknown>;
+    expected=parseScheduleSlot(before.day,before.startMinute,before.durationMinutes);
+  }
+  return {blockId:parseTaskId(x.blockId),
+    ...parseScheduleSlot(x.day,x.startMinute,x.durationMinutes),...(expected?{expected}:{})};
+}
+/** Five-minute precision; manual blocks cannot cross a civil day. */
+function parseScheduleSlot(day:unknown,startMinute:unknown,durationMinutes:unknown):
+  {day:string;startMinute:number;durationMinutes:number} {
+  if(!validCivilDay(day) || !Number.isSafeInteger(startMinute) ||
+     !Number.isSafeInteger(durationMinutes) ||
+     (startMinute as number)<0 || (startMinute as number)>=1440 ||
+     (startMinute as number)%5!==0 ||
+     (durationMinutes as number)<15 || (durationMinutes as number)>480 ||
+     (durationMinutes as number)%5!==0 ||
+     (startMinute as number)+(durationMinutes as number)>1440) {
+    throw Error("Study block must fit one day, 15–480 minutes, at five-minute precision");
+  }
+  return {day,startMinute:startMinute as number,durationMinutes:durationMinutes as number};
+}
+
+export function validCivilDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date=new Date(value+"T00:00:00.000Z");
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0,10)===value;
+}
+export function dayOffset(day:string, offset:number):string {
+  const date=new Date(day+"T00:00:00.000Z");
+  date.setUTCDate(date.getUTCDate()+offset);
+  return date.toISOString().slice(0,10);
+}
+export function minuteString(minutes:number):string {
+  return String(Math.floor(minutes/60)).padStart(2,"0")+":"+
+    String(minutes%60).padStart(2,"0");
+}
+export function parseMinute(value:unknown):number {
+  if(typeof value!=="string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value))
+    throw Error("Invalid planning clock time");
+  const [hours,mins]=value.split(":").map(Number);
+  return hours*60+mins;
+}
+export function parsePlanningSettings(raw:unknown):PlanningSettings {
+  if(!raw || typeof raw!=="object" || Array.isArray(raw))throw Error("Invalid planning settings");
+  const s=raw as Record<string,unknown>;
+  const shape=Object.keys(s).sort().join(",");
+  const includesRest=shape==="dailyEnd,dailyRest,dailyStart,days,minutesPerTask,startDate";
+  if((!includesRest&&shape!=="dailyEnd,dailyStart,days,minutesPerTask,startDate") ||
+     !validCivilDay(s.startDate) ||
+     !Number.isSafeInteger(s.days) || (s.days as number)<1 || (s.days as number)>21 ||
+     !Number.isSafeInteger(s.minutesPerTask) || (s.minutesPerTask as number)<15 ||
+     (s.minutesPerTask as number)>120 || (s.minutesPerTask as number)%15!==0) {
+    throw Error("Invalid planning settings");
+  }
+  const start=parseMinute(s.dailyStart),end=parseMinute(s.dailyEnd);
+  if(end-start<30 || end>24*60 || start<6*60 || end-start>8*60)
+    throw Error("Choose a daily window between 06:00 and 23:59, 30–480 minutes");
+  let dailyRest:DailyRest|undefined;
+  if(includesRest){
+    const rest=s.dailyRest as Record<string,unknown>|null;
+    if(!rest||typeof rest!=="object"||Array.isArray(rest)||Object.keys(rest).sort().join(",")!=="end,start")
+      throw Error("每日休息时段无效。");
+    const from=parseMinute(rest.start),until=parseMinute(rest.end);
+    if(from<start||until>end||until-from<15||from%15!==0||until%15!==0)
+      throw Error("每日休息须在规划窗口内，至少 15 分钟，且按 15 分钟对齐。");
+    dailyRest={start:rest.start as string,end:rest.end as string};
+  }
+  return {
+    startDate:s.startDate as string,days:s.days as number,dailyStart:s.dailyStart as string,
+    dailyEnd:s.dailyEnd as string,minutesPerTask:s.minutesPerTask as number,
+    ...(dailyRest?{dailyRest}:{}),
+  };
+}
+
+export function planningRestSlot(settings:PlanningSettings,day:string):ScheduleSlot|null{
+  const rest=settings.dailyRest;
+  if(!rest)return null;
+  const startMinute=parseMinute(rest.start);
+  return {day,startMinute,durationMinutes:parseMinute(rest.end)-startMinute};
+}
+export function parsePlanApply(value:unknown):ApplyPlanRequest {
+  if(!value || typeof value!=="object" || Array.isArray(value))
+    throw Error("Invalid plan selection");
+  const x=value as Record<string,unknown>;
+  if(Object.keys(x).sort().join(",")!=="blockIds,edits,proposalId" ||
+     typeof x.proposalId!=="string" || !/^[0-9a-f-]{36}$/i.test(x.proposalId) ||
+     !Array.isArray(x.blockIds) || x.blockIds.length<1 || x.blockIds.length>MAX_PLAN_SELECTION ||
+     !x.blockIds.every(id=>typeof id==="string" && /^[0-9a-f-]{36}$/i.test(id)) ||
+     new Set(x.blockIds).size!==x.blockIds.length ||
+     !Array.isArray(x.edits) || x.edits.length>MAX_PLAN_SELECTION)throw Error("Invalid plan selection");
+  const edits=x.edits.map(edit=>{
+    if(!edit || typeof edit!=="object" || Array.isArray(edit))
+      throw Error("Invalid plan edit");
+    const e=edit as Record<string,unknown>;
+    if(Object.keys(e).sort().join(",")!=="blockId,day,startMinute" ||
+       typeof e.blockId!=="string" || !(x.blockIds as string[]).includes(e.blockId) ||
+       !validCivilDay(e.day) ||
+       !Number.isSafeInteger(e.startMinute) || (e.startMinute as number)<0 ||
+       (e.startMinute as number)>1439 || (e.startMinute as number)%15!==0)
+       throw Error("Invalid plan edit");
+    return {blockId:e.blockId,day:e.day as string,startMinute:e.startMinute as number};
+  });
+  if(new Set(edits.map(e=>e.blockId)).size!==edits.length)throw Error("Duplicate plan edit");
+  return {proposalId:x.proposalId,blockIds:x.blockIds as string[],edits};
+}
+
+/** Derived for a preview only: no model, cloud access, or writes to local tasks. */
+export function eligiblePlanningTasks(tasks:LocalTask[]):LocalTask[] {
+  return tasks.filter(isActiveTask).sort((a,b)=>{
+    const due=(a.dueDate??"9999-12-31").localeCompare(b.dueDate??"9999-12-31");
+    if(due!==0)return due;
+    const time=(a.dueMinute??1440)-(b.dueMinute??1440);
+    if(time!==0)return time;
+    const priority={high:0,normal:1,low:2};
+    return priority[a.priority]-priority[b.priority] || a.createdAt.localeCompare(b.createdAt);
+  });
+}

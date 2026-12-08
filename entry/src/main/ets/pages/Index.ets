@@ -1,126 +1,481 @@
+import { common } from '@kit.AbilityKit';
+import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
+import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
+import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
+
 @Entry
 @Component
 struct Index {
+  @State data: Workspace = new Workspace();
   @State tab: number = 0;
-  @State tasks: string[] = ['复习本周课程', '准备课程汇报', '整理课堂笔记'];
-  @State done: number[] = [];
-  @State draft: string = '';
-  @State day: number = 0;
-  private readonly days: string[] = ['今天', '明天', '后天'];
-  private readonly events: string[] = ['09:00  课堂复习', '14:00  小组讨论', '16:30  汇报彩排'];
-  private readonly tabs: string[] = ['工作台', '待办', '日历'];
+  @State ready: boolean = false;
+  @State busy: boolean = true;
+  @State notice: string = '正在读取本机数据…';
+  @State title: string = '';
+  @State notes: string = '';
+  @State csvOpen: boolean = false;
+  @State csv: string = '';
+  @State csvPreview: PortableTask[] = [];
+  @State detail: string = '';
+  @State date: string = dayKey(new Date());
+  @State query: string = '';
+  @State edit: number = 0;
+  @State reveal: number = 0;
+  @State goal: string = '';
+  @State draftPlan: Item[] = [];
+  @State selectedMinutes: number = 25;
+  @State seconds: number = 0;
+  private readonly store: LocalStore = new LocalStore();
+  private interval: number = -1;
+  private readonly labels: string[] = ['工作台','待办','日历','知识','复习','专注','规划','奖励'];
+  private readonly green: string = '#246557';
+  private readonly ink: string = '#193D33';
 
-  @Builder
-  navItem(index: number) {
-    Button(this.tabs[index], { type: ButtonType.Normal })
-      .fontSize(15).fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Medium)
-      .fontColor(this.tab === index ? '#FFFFFF' : '#315B50')
-      .backgroundColor(this.tab === index ? '#246557' : '#E6F0E9')
-      .borderRadius(12).height(44).layoutWeight(1)
-      .onClick(() => { this.tab = index; })
+  aboutToAppear(): void {
+    this.load();
+    this.interval = setInterval(() => { this.tick(); }, 700);
   }
 
-  @Builder
-  taskItem(title: string, index: number) {
-    Row({ space: 12 }) {
-      Button(this.done.includes(index) ? '✓' : '○', { type: ButtonType.Circle })
-        .width(40).height(40).fontSize(20)
-        .fontColor(this.done.includes(index) ? '#FFFFFF' : '#246557')
-        .backgroundColor(this.done.includes(index) ? '#246557' : '#EBF3EC')
-        .accessibilityText((this.done.includes(index) ? '取消完成：' : '标为完成：') + title)
-        .onClick(() => {
-          if (this.done.includes(index)) {
-            this.done = this.done.filter((value: number) => value !== index);
-          } else {
-            this.done = [...this.done, index];
-          }
+  aboutToDisappear(): void {
+    clearInterval(this.interval);
+  }
+
+  async load(): Promise<void> {
+    this.busy = true;
+    try {
+      this.data = await this.store.open(this.getUIContext().getHostContext() as common.UIAbilityContext);
+      this.ready = true;
+      this.notice = '';
+    } catch (_error) {
+      this.notice = '读取本机数据失败。未覆盖原数据，请重试。';
+    } finally {
+      this.busy = false;
+    }
+    this.tick();
+  }
+
+  async save(next: Workspace, message: string): Promise<boolean> {
+    if (!this.ready || this.busy) return false;
+    this.busy = true;
+    try {
+      await this.store.save(next);
+      this.data = next;
+      this.notice = message;
+      return true;
+    } catch (_error) {
+      this.notice = '保存失败，旧数据仍保留，请重试。';
+      return false;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  go(index: number): void {
+    if (this.busy || this.tab === index) return;
+    this.tab = index;
+    this.notice = '';
+    this.clearForm();
+  }
+
+  clearForm(): void {
+    this.title = '';
+    this.detail = '';
+    this.notes = '';
+    this.edit = 0;
+    this.reveal = 0;
+  }
+
+  list(data: Workspace, screen: number): Item[] {
+    if (screen === 1) return data.tasks;
+    if (screen === 2) return data.events;
+    if (screen === 3) return data.notes;
+    return data.cards;
+  }
+
+  async saveEntry(): Promise<void> {
+    const screen = this.tab;
+    let title = this.title.trim();
+    const detail = this.detail.trim();
+    if (!title || title.length > 80 || detail.length > 1400) {
+      this.notice = '标题必填，正文最多 1400 字。';
+      return;
+    }
+    if ((screen === 2 || (screen === 1 && detail !== '')) &&
+        !validDay(screen === 2 ? this.date : detail)) {
+      this.notice = '请输入有效日期：YYYY-MM-DD。';
+      return;
+    }
+    if (screen === 1) {
+      try { title = taskInput(title,this.notes,detail).title; }
+      catch (_error) { this.notice = '待办的标题、备注或截止日期无效。'; return; }
+    }
+    if (screen === 4 && !detail) { this.notice = '请填写答案。'; return; }
+    const next = cloneWorkspace(this.data);
+    const rows = this.list(next,screen);
+    if (this.edit === 0 && rows.length >= 300) { this.notice = '此类记录最多 300 条。'; return; }
+    let item: Item | undefined = rows.find((row: Item): boolean => row.id === this.edit);
+    const date = screen === 1 ? detail : screen === 2 ? this.date : dayKey(new Date());
+    if (!item) {
+      item = newItem(next,title,screen === 1 ? this.notes.trim() : detail,date);
+      rows.unshift(item);
+    } else {
+      item.title = title;
+      item.detail = screen === 1 ? this.notes.trim() : detail;
+      if (screen === 1 || screen === 2) item.date = date;
+    }
+    if (await this.save(next,'已保存到本机')) this.clearForm();
+  }
+
+  editEntry(item: Item): void {
+    this.edit = item.id;
+    this.title = item.title;
+    this.detail = this.tab === 1 ? item.date : item.detail;
+    this.notes = this.tab === 1 ? item.detail : '';
+  }
+
+  previewCSV(): void {
+    this.csvPreview = [];
+    try {
+      this.csvPreview = readPortableTasks(this.csv);
+      this.notice = '已验证 ' + this.csvPreview.length + ' 条，确认后才写入。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : 'CSV 无效，请使用桌面导出模板。';
+    }
+  }
+
+  async importCSV(): Promise<void> {
+    if (this.csvPreview.length === 0) return;
+    const next = cloneWorkspace(this.data);
+    const imported: PortableTask[] = [];
+    for (const draft of this.csvPreview) {
+      const exists = next.tasks.some((r: Item): boolean => r.title === draft.title && r.date === draft.date &&
+        r.detail === draft.description && r.dueMinute === draft.dueMinute && r.priority === draft.priority &&
+        r.status === draft.status);
+      if (exists) continue;
+      const row = newItem(next,draft.title,draft.description,draft.date);
+      row.dueMinute = draft.dueMinute;
+      row.priority = draft.priority;
+      row.status = draft.status;
+      row.done = draft.status === 'completed';
+      row.checks = row.done ? 1 : 0;
+      next.tasks.push(row);
+      imported.push(draft);
+    }
+    if (next.tasks.length > 300) { this.notice = '待办空间不足，未导入任何记录。'; return; }
+    const skipped = this.csvPreview.length - imported.length;
+    if (await this.save(next,'导入 ' + imported.length + ' 条，跳过重复 ' + skipped + ' 条。')) {
+      this.csv = '';
+      this.csvPreview = [];
+      this.csvOpen = false;
+    }
+  }
+
+  taskMeta(item: Item): string {
+    const minute = item.dueMinute ?? -1;
+    const time = minute >= 0 ? Math.floor(minute/60).toString().padStart(2,'0') + ':' +
+      (minute%60).toString().padStart(2,'0') : '';
+    return [time,item.priority ?? 'normal',item.status ?? 'todo'].filter((s: string): boolean => s !== '').join(' · ');
+  }
+
+  async toggle(item: Item): Promise<void> {
+    const next = cloneWorkspace(this.data);
+    const row = next.tasks.find((r: Item): boolean => r.id === item.id);
+    if (!row) return;
+    row.done = !row.done;
+    row.status = row.done ? 'completed' : 'todo';
+    if (row.done && row.checks === 0) {
+      row.checks = 1;
+      next.points += 1;
+    }
+    await this.save(next,row.done ? '已完成' : '已恢复为待办');
+  }
+
+  async grade(item: Item, remembered: boolean): Promise<void> {
+    const next = cloneWorkspace(this.data);
+    const row = next.cards.find((r: Item): boolean => r.id === item.id);
+    const today = dayKey(new Date());
+    if (!row || row.date > today) return;
+    row.checks = remembered ? row.checks + 1 : 0;
+    row.date = shiftDay(today,remembered ? Math.min(30,Math.pow(2,row.checks-1)) : 1);
+    if (await this.save(next,'下次复习：' + row.date)) this.reveal = 0;
+  }
+
+  makePlan(): void {
+    const label = this.goal.trim();
+    if (!label) { this.notice = '先输入一个学习目标。'; return; }
+    const today = dayKey(new Date());
+    const parts: string[] = ['整理范围与资料','集中练习并记录错题','自测与回顾'];
+    const proposed: Item[] = [];
+    for (let index = 0; index < parts.length; index++) {
+      const item = new Item();
+      item.id = index + 1;
+      item.title = label + '：' + parts[index];
+      item.date = shiftDay(today,index);
+      proposed.push(item);
+    }
+    this.draftPlan = proposed;
+    this.notice = '草案尚未写入待办。';
+  }
+
+  async applyPlan(): Promise<void> {
+    if (this.draftPlan.length === 0) return;
+    const next = cloneWorkspace(this.data);
+    if (next.tasks.length + this.draftPlan.length > 300) {
+      this.notice = '待办空间不足，未套用草案。';
+      return;
+    }
+    this.draftPlan.forEach((item: Item): void => {
+      next.tasks.push(newItem(next,item.title,'',item.date));
+    });
+    if (await this.save(next,'已写入 3 项待办及截止日')) {
+      this.draftPlan = [];
+      this.goal = '';
+    }
+  }
+
+  async startFocus(): Promise<void> {
+    if (this.data.focusEnd > 0) return;
+    const next = cloneWorkspace(this.data);
+    next.focusMinutes = this.selectedMinutes;
+    next.focusEnd = Date.now() + next.focusMinutes * 60000;
+    if (await this.save(next,'专注已开始')) this.tick();
+  }
+
+  tick(): void {
+    if (!this.ready) return;
+    this.seconds = Math.max(0,Math.ceil((this.data.focusEnd - Date.now()) / 1000));
+    if (!this.busy && this.data.focusEnd > 0 && this.seconds === 0) this.finishFocus(true);
+  }
+
+  async finishFocus(completed: boolean): Promise<void> {
+    if (this.data.focusEnd === 0) return;
+    const next = cloneWorkspace(this.data);
+    if (completed) {
+      const finishDate = dayKey(new Date(next.focusEnd));
+      next.points += next.focusMinutes;
+      next.sessions.unshift(newItem(next,'专注 ' + next.focusMinutes + ' 分钟','',finishDate));
+      if (next.sessions.length > 200) next.sessions.pop();
+    }
+    next.focusEnd = 0;
+    next.focusMinutes = 0;
+    if (await this.save(next,completed ? '专注结束，已记入历史和积分。' : '已取消，不计入积分。')) this.seconds = 0;
+  }
+
+  async redeem(cost: number, name: string): Promise<void> {
+    if (this.data.points < cost) return;
+    const next = cloneWorkspace(this.data);
+    next.points -= cost;
+    next.rewards.unshift(newItem(next,name,cost.toString() + ' 积分',dayKey(new Date())));
+    if (next.rewards.length > 200) next.rewards.pop();
+    await this.save(next,'已记录兑换');
+  }
+
+  shown(): Item[] {
+    const today = dayKey(new Date());
+    if (this.tab === 2) return this.data.events.filter((r: Item): boolean => r.date === this.date);
+    if (this.tab === 3) {
+      const key = normalizeFuzzy(this.query.trim());
+      return this.data.notes.filter((r: Item): boolean => normalizeFuzzy(r.title + ' ' + r.detail).includes(key));
+    }
+    if (this.tab === 4) return this.data.cards.filter((r: Item): boolean => r.date <= today);
+    return this.data.tasks;
+  }
+
+  @Builder nav(index: number) {
+    Button(this.labels[index],{type:ButtonType.Normal})
+      .height(38).fontSize(14).layoutWeight(1).borderRadius(9)
+      .fontColor(this.tab === index ? '#FFFFFF' : this.ink)
+      .backgroundColor(this.tab === index ? this.green : '#E2EFE6')
+      .onClick(() => { this.go(index); })
+  }
+
+  @Builder row(item: Item) {
+    Column({space:7}) {
+      Text((item.done ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
+      if (this.tab !== 4 && item.detail) { Text(item.detail).fontSize(14).fontColor('#375749') }
+      if (item.date) { Text(item.date).fontSize(12).fontColor('#375749') }
+      if (this.tab === 1) { Text(this.taskMeta(item)).fontSize(12).fontColor('#375749') }
+      if (this.tab === 4 && this.reveal === item.id) { Text(item.detail).fontSize(16).fontColor(this.ink) }
+      Row({space:8}) {
+        if (this.tab === 1) {
+          Button(item.done ? '恢复待办' : '标为完成').fontSize(13).backgroundColor(this.green)
+            .enabled(!this.busy).onClick(() => { this.toggle(item); })
+        }
+        if (this.tab === 4 && this.reveal !== item.id) {
+          Button('查看答案').fontSize(13).backgroundColor(this.green).onClick(() => { this.reveal = item.id; })
+        } else if (this.tab === 4) {
+          Button('记住了').fontSize(13).backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.grade(item,true); })
+          Button('再复习').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.grade(item,false); })
+        }
+        Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
+  }
+
+  @Builder editor() {
+    Column({space:9}) {
+      TextInput({placeholder: this.tab === 4 ? '问题' : '标题',text:this.title}).maxLength(80)
+        .onChange((s: string) => { this.title = s; })
+      if (this.tab === 1) {
+        TextInput({placeholder:'截止日期 YYYY-MM-DD（可选）',text:this.detail}).maxLength(10)
+          .onChange((s: string) => { this.detail = s; })
+        TextInput({placeholder:'备注（可选）',text:this.notes}).maxLength(1400).onChange((s:string) => { this.notes = s; })
+      } else {
+        TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(1400)
+          .height(this.tab === 3 ? 95 : 66).onChange((s: string) => { this.detail = s; })
+      }
+      Row({space:8}) {
+        Button(this.edit === 0 ? '添加' : '保存修改').backgroundColor(this.green)
+          .enabled(this.ready && !this.busy && this.title.trim().length > 0).onClick(() => { this.saveEntry(); })
+        if (this.edit !== 0) { Button('取消编辑').backgroundColor('#5D7667').onClick(() => { this.clearForm(); }) }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(13).backgroundColor('#FFFFFF').borderRadius(12)
+  }
+
+  moveDay(delta: number): void {
+    this.clearForm();
+    this.date = shiftDay(validDay(this.date) ? this.date : dayKey(new Date()),delta);
+  }
+
+  @Builder csvImport() {
+    Button(this.csvOpen ? '收起 CSV 导入' : '导入桌面待办 CSV').backgroundColor('#5D7667')
+      .onClick(() => { this.csvOpen = !this.csvOpen; })
+    if (this.csvOpen) {
+      Text('粘贴桌面版导出的标准 CSV。先预览，再确认导入。').fontColor('#375749').fontSize(13)
+      TextArea({placeholder:'粘贴 CSV',text:this.csv}).height(100).maxLength(120000)
+        .onChange((s:string) => { this.csv = s; this.csvPreview = []; })
+      Row({space:8}) {
+        Button('填入测试示例').backgroundColor('#5D7667').onClick(() => {
+          this.csv = exampleTaskCSV(); this.csvPreview = [];
         })
-      Text(title).fontSize(16).fontColor(this.done.includes(index) ? '#587568' : '#193D33')
-        .maxLines(2).layoutWeight(1)
-        .decoration({ type: this.done.includes(index) ? TextDecorationType.LineThrough : TextDecorationType.None })
-    }.width('100%').padding(12).backgroundColor('#FFFFFF').borderRadius(12)
+        Button('预览').backgroundColor(this.green).onClick(() => { this.previewCSV(); })
+      }
+      ForEach(this.csvPreview.slice(0,5), (r: PortableTask) => {
+        Text(r.title + ' · ' + (r.date || '无截止日')).fontColor(this.ink)
+      })
+      if (this.csvPreview.length > 0) {
+        Button('确认导入 ' + this.csvPreview.length + ' 条').backgroundColor(this.green).enabled(!this.busy)
+          .onClick(() => { this.importCSV(); })
+      }
+    }
   }
 
-  @Builder
-  dayItem(index: number) {
-    Button(this.days[index], { type: ButtonType.Normal })
-      .layoutWeight(1).height(42).borderRadius(10)
-      .fontColor(this.day === index ? '#FFFFFF' : '#315B50')
-      .backgroundColor(this.day === index ? '#246557' : '#E6F0E9')
-      .onClick(() => { this.day = index; })
+  @Builder records() {
+    if (this.tab === 2) {
+      Row({space:8}) {
+        Button('前一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(-1); })
+        Text(this.date).layoutWeight(1).textAlign(TextAlign.Center).fontColor(this.ink)
+        Button('后一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(1); })
+      }.width('100%')
+      TextInput({placeholder:'YYYY-MM-DD',text:this.date}).maxLength(10).onChange((s: string) => { this.date = s; })
+      if (this.data.tasks.some((r: Item): boolean => r.date === this.date)) {
+        Text('当日截止待办').fontColor(this.ink).fontWeight(FontWeight.Bold)
+        ForEach(this.data.tasks.filter((r: Item): boolean => r.date === this.date), (r: Item) => {
+          Text((r.done ? '✓ ' : '○ ') + r.title).fontColor(this.ink)
+        }, (r: Item): string => r.id.toString() + ':' + r.done.toString() + ':' + r.title)
+      }
+    }
+    if (this.tab === 3) {
+      TextInput({placeholder:'搜索标题或正文',text:this.query}).onChange((s: string) => { this.query = s; })
+    }
+    if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
+    this.editor()
+    if (this.tab === 1) { this.csvImport() }
+    if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
+    ForEach(this.shown(), (item: Item) => {
+      this.row(item)
+    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString())
+  }
+
+  @Builder home() {
+    Column({space:12}) {
+      Text('今天的学习').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.ink)
+      Text(dayKey(new Date())).fontColor('#375749')
+      Text('已完成待办 ' + this.data.tasks.filter((r: Item): boolean => r.done).length + ' / ' + this.data.tasks.length)
+        .fontColor(this.ink).fontSize(18)
+      if (this.data.tasks.length > 0) {
+        Progress({ value:this.data.tasks.filter((r: Item): boolean => r.done).length,
+          total:this.data.tasks.length, type:ProgressType.Linear }).width('100%').color(this.green)
+      }
+      Text('今天日程 ' + this.data.events.filter((r: Item): boolean => r.date === dayKey(new Date())).length + ' 项')
+        .fontColor(this.ink)
+      Text('待复习 ' + this.data.cards.filter((r: Item): boolean => r.date <= dayKey(new Date())).length +
+        ' 张 · 积分 ' + this.data.points).fontColor(this.ink)
+      Button('查看待办').backgroundColor(this.green).onClick(() => { this.go(1); })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor('#DFEDE3').borderRadius(16)
+    Text('本机离线工作区。未连接桌面数据、学校账号、团队或云端。').fontColor('#375749')
+  }
+
+  @Builder focus() {
+    Text(Math.floor(this.seconds / 60).toString().padStart(2,'0') + ':' +
+      (this.seconds % 60).toString().padStart(2,'0')).fontSize(42).fontWeight(FontWeight.Bold).fontColor(this.ink)
+    if (this.data.focusEnd === 0) {
+      Row({space:8}) {
+        ForEach([1,5,25], (m: number) => {
+          Button(m.toString() + ' 分钟').layoutWeight(1).backgroundColor(this.selectedMinutes === m ? this.green : '#5D7667')
+            .onClick(() => { this.selectedMinutes = m; })
+        }, (m: number): string => m.toString())
+      }.width('100%')
+      Button('开始专注').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.startFocus(); })
+    } else {
+      Button('取消本次').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.finishFocus(false); })
+    }
+    Text('仅计时，不限制其他应用。完成后按分钟记积分。').fontColor('#375749')
+    ForEach(this.data.sessions, (r: Item) => {
+      Text(r.date + ' · ' + r.title).fontColor(this.ink)
+    }, (r: Item): string => r.id.toString())
+  }
+
+  @Builder planning() {
+    Text('把一个目标拆成三天的学习待办。').fontColor('#375749')
+    TextInput({placeholder:'例如：复习统计学期末',text:this.goal}).maxLength(45)
+      .onChange((s: string) => { this.goal = s; this.draftPlan = []; })
+    Button('预览三天计划').backgroundColor(this.green).onClick(() => { this.makePlan(); })
+    ForEach(this.draftPlan, (r: Item) => {
+      Text(r.date + ' · ' + r.title).fontColor(this.ink)
+    }, (r: Item): string => r.id.toString() + r.title)
+    if (this.draftPlan.length > 0) {
+      Button('确认加入待办').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.applyPlan(); })
+    }
+  }
+
+  @Builder rewards() {
+    Text('积分余额：' + this.data.points).fontColor(this.ink).fontSize(22)
+    Text('首次完成待办得 1 分；计时完成后每分钟得 1 分。以下仅记录自己的奖励。').fontColor('#375749')
+    Button('兑换休息 5 分钟 · 5 分').backgroundColor(this.green)
+      .enabled(!this.busy && this.data.points >= 5).onClick(() => { this.redeem(5,'休息 5 分钟'); })
+    ForEach(this.data.rewards, (r: Item) => {
+      Text(r.date + ' · ' + r.title + ' · ' + r.detail).fontColor(this.ink)
+    }, (r: Item): string => r.id.toString())
   }
 
   build() {
     Scroll() {
-      Column({ space: 18 }) {
-        Row({ space: 12 }) {
-          Text('锚').width(42).height(42).textAlign(TextAlign.Center)
-            .fontColor('#FFFFFF').fontWeight(FontWeight.Bold).fontSize(24)
-            .backgroundColor('#246557').borderRadius(12)
-          Column({ space: 4 }) {
-            Text('Study Anchor').fontSize(25).fontWeight(FontWeight.Bold).fontColor('#193D33')
-            Text('鸿蒙离线演示 · 示例数据').fontSize(12).fontColor('#4C6C60')
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        }.width('100%')
-        Row({ space: 8 }) {
-          this.navItem(0)
-          this.navItem(1)
-          this.navItem(2)
-        }.width('100%')
-
-        if (this.tab === 0) {
-          Column({ space: 10 }) {
-            Text('把今天的学习安排好').fontSize(24).fontWeight(FontWeight.Bold).fontColor('#193D33')
-            Text('已完成 ' + this.done.length + ' / ' + this.tasks.length + ' 项待办')
-              .fontSize(15).fontColor('#315B50')
-            Progress({ value: this.done.length, total: this.tasks.length, type: ProgressType.Linear })
-              .width('100%').color('#246557')
-            Button('查看待办').backgroundColor('#246557').onClick(() => { this.tab = 1; })
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
-            .backgroundColor('#DFEDE3').borderRadius(16)
-          Column({ space: 10 }) {
-            Text('下一项日程').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#193D33')
-            Text(this.events[0]).fontSize(16).fontColor('#315B50')
-            Button('打开日历').backgroundColor('#246557').onClick(() => { this.tab = 2; })
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
-            .backgroundColor('#FFFFFF').borderRadius(16)
-        } else if (this.tab === 1) {
-          Text('待办清单').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#193D33')
-          Row({ space: 8 }) {
-            TextInput({ placeholder: '添加一项演示待办', text: this.draft })
-              .maxLength(80).height(46).layoutWeight(1).onChange((value: string) => { this.draft = value; })
-            Button('添加').backgroundColor('#246557').enabled(this.draft.trim().length > 0)
-              .onClick(() => {
-                const value: string = this.draft.trim();
-                if (value.length > 0 && this.tasks.length < 24) {
-                  this.tasks = [...this.tasks, value];
-                  this.draft = '';
-                }
-              })
-          }.width('100%')
-          if (this.tasks.length >= 24) {
-            Text('演示清单最多显示 24 条。').fontSize(13).fontColor('#4C6C60')
+      Column({space:14}) {
+        Text('Study Anchor').fontSize(27).fontWeight(FontWeight.Bold).fontColor(this.ink)
+        Text('鸿蒙 · 本机离线工作区').fontSize(13).fontColor('#375749')
+        if (this.ready) {
+          Row({space:6}) { this.nav(0)
+            this.nav(1)
+            this.nav(2)
+            this.nav(3) }.width('100%')
+          Row({space:6}) { this.nav(4)
+            this.nav(5)
+            this.nav(6)
+            this.nav(7) }.width('100%')
+          if (this.tab !== 0) {
+            Text(this.labels[this.tab]).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.ink)
           }
-          ForEach(this.tasks, (title: string, index: number) => {
-            this.taskItem(title, index)
-          }, (title: string, index: number) => index.toString())
-        } else {
-          Text('学习日历').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#193D33')
-          Row({ space: 8 }) {
-            this.dayItem(0)
-            this.dayItem(1)
-            this.dayItem(2)
-          }.width('100%')
-          Column({ space: 9 }) {
-            Text(this.days[this.day] + '安排').fontSize(17).fontWeight(FontWeight.Bold).fontColor('#193D33')
-            Text(this.events[this.day]).fontSize(18).fontColor('#315B50')
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
-            .backgroundColor('#FFFFFF').borderRadius(16)
         }
-        Text('此版本仅供展示，不联网；演示待办重启后重置。')
-          .fontSize(12).fontColor('#4C6C60').width('100%')
-      }.width('100%').constraintSize({ maxWidth: 700 }).alignItems(HorizontalAlign.Start).padding(20)
+        if (this.notice) { Text(this.notice).fontSize(13).fontColor('#315B50') }
+        if (!this.ready) {
+          if (!this.busy) { Button('重试读取').backgroundColor(this.green).onClick(() => { this.load(); }) }
+        } else if (this.tab === 0) { this.home() }
+        else if (this.tab <= 4) { this.records() }
+        else if (this.tab === 5) { this.focus() }
+        else if (this.tab === 6) { this.planning() }
+        else { this.rewards() }
+      }.width('100%').constraintSize({maxWidth:690}).alignItems(HorizontalAlign.Start).padding(18)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor('#F1F6EF')
   }
 }
-
