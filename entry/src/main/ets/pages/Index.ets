@@ -1,10 +1,10 @@
-import { knowledgeTranscript } from '../data/TranscriptBridge';
+import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
 import { saveBackupFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { common } from '@kit.AbilityKit';
-import { SelectedText, selectText } from '../data/SelectedText';
+import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
@@ -31,7 +31,7 @@ struct Index {
   @State dueItems: DueItem[] = [];
   @State deadlineTime: string = '';
   private checkedMinute: number = -1;
-  @State pickedKnowledge: SelectedText | null = null;
+  @State knowledgeBatch: KnowledgeBatch | null = null;
   @State openNote: number = 0;
   @State searched: boolean = false;
   @State knowledgeHits: EvidenceHit[] = [];
@@ -104,7 +104,7 @@ struct Index {
   go(index: number): void {
     if (this.busy || this.tab === index) return;
     if (this.tab === 8) this.resetCanvas();
-    this.pickedKnowledge = null;
+    this.knowledgeBatch = null;
     this.openNote = 0;
     this.backupDraft = null;
     this.backupSummary = '';
@@ -178,62 +178,71 @@ struct Index {
   }
 
   async pickFile(): Promise<void> {
-    if (this.busy || !this.ready || this.tab < 1 || this.tab > 3) return;
+    if (this.busy || !this.ready || (this.tab !== 1 && this.tab !== 2)) return;
     const screen = this.tab;
     this.busy = true;
     try {
-      const suffixes: string[] = screen === 1 ? ['.csv'] : screen === 2 ? ['.ics'] : ['.md','.txt','.srt','.vtt'];
-      if (screen === 3) this.pickedKnowledge = null;
-      const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,suffixes);
+      const picked = await selectText(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        screen === 1 ? ['.csv'] : ['.ics']);
       if (!picked || this.tab !== screen) return;
-      if (screen < 3 && picked.text.length > 120000) throw Error('该导入入口最多支持 120000 字符。');
+      if (picked.text.length > 120000) throw Error('该导入入口最多支持 120000 字符。');
       if (screen === 1) {
         this.csvOpen = true;
         this.csv = picked.text;
         this.previewCSV();
-      } else if (screen === 2) {
+      } else {
         this.icsOpen = true;
         this.icsText = picked.text;
         this.icsDraft = [];
         this.icsCopies = [];
         this.notice = '已读取所选 ICS，点击「预览」核对变更。';
-      } else {
-        if (picked.suffix === '.vtt' || picked.suffix === '.srt') {
-          picked.text = knowledgeTranscript(picked.text,picked.suffix);
-          picked.summary = '将字幕正文和每段时间码保存为可搜索的本机笔记。';
-        }
-        if (picked.text.length > 40000) throw Error('知识正文超过 40000 字符，未截断或导入。');
-        this.pickedKnowledge = picked;
-        this.notice = '确认后才把选中的文件内容写入本机知识库。';
       }
     } catch (error) {
       this.notice = error instanceof Error ? error.message : '无法读取选中的文件。';
     } finally { this.busy = false; }
   }
 
-  async saveKnowledgeFile(): Promise<void> {
-    const picked = this.pickedKnowledge;
-    if (!picked) return;
-    if (this.data.notes.some((r: Item): boolean => r.detail === picked.text)) {
-      this.notice = '相同正文已经入库，未新增。';
-      this.pickedKnowledge = null;
-      return;
-    }
-    if (this.data.notes.length >= 300 ||
-        this.data.notes.reduce((sum: number,r: Item): number => sum+r.detail.length,0) + picked.text.length > 750000) {
-      this.notice = '本机知识库空间已满，未导入。';
-      return;
-    }
-    const next = cloneWorkspace(this.data);
-    const note = newItem(next,picked.name.slice(0,-picked.suffix.length).trim().slice(0,80) || '导入文档',
-      '',dayKey(new Date()));
-    note.detail = picked.text;
-    note.sourceFile = picked.name;
-    next.notes.unshift(note);
-    if (await this.save(next,picked.summary ? '已保存带时间码的字幕，仅在本机。' : '已保存完整原文，仅在本机。')) {
-      this.pickedKnowledge = null;
-      this.openNote = note.id;
-      this.clearEvidence();
+  async pickKnowledgeBatch(): Promise<void> {
+    if (!this.ready || this.busy || this.tab !== 3) return;
+    this.knowledgeBatch = null;
+    this.busy = true;
+    try {
+      const files = await selectTexts(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        ['.md','.txt','.srt','.vtt'],KNOWLEDGE_BATCH_LIMIT);
+      if (!files.length || this.tab !== 3) return;
+      const prepared: KnowledgeFile[] = [];
+      for (const picked of files) {
+        try { prepared.push(prepareKnowledge(picked.name,picked.suffix,picked.text)); }
+        catch (error) {
+          const message = error instanceof Error ? error.message : '不支持的知识文件。';
+          throw Error(picked.name + '：' + message + ' 整批未导入。');
+        }
+      }
+      this.knowledgeBatch = planKnowledgeBatch(this.data,prepared,dayKey(new Date()));
+      this.notice = '预览选中的文件；确认后才写入本机。';
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '读取失败，未导入任何文件。';
+    } finally { this.busy = false; }
+  }
+
+  async saveKnowledgeBatch(): Promise<void> {
+    if (!this.knowledgeBatch || this.busy || this.tab !== 3) return;
+    const preview = this.knowledgeBatch;
+    try {
+      const plan = planKnowledgeBatch(this.data,preview.files,dayKey(new Date()));
+      if (plan.accepted !== preview.accepted || plan.duplicates !== preview.duplicates) {
+        this.knowledgeBatch = plan;
+        this.notice = '本机内容已变化，请核对新预览后确认。';
+        return;
+      }
+      if (!plan.accepted) return;
+      if (await this.save(plan.data,'已保存 ' + plan.accepted + ' 份，跳过相同正文 ' + plan.duplicates + ' 份。')) {
+        this.knowledgeBatch = null;
+        this.openNote = plan.firstId;
+        this.clearEvidence();
+      }
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : '整批未导入。';
     }
   }
 
@@ -568,16 +577,22 @@ struct Index {
   }
 
   @Builder knowledgeImport() {
-    Button('导入 MD / TXT / SRT / VTT').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.pickFile(); })
-    if (this.pickedKnowledge !== null) {
-      if (this.pickedKnowledge.summary) {
-        Text(this.pickedKnowledge.summary).fontSize(13).fontColor('#375749')
-      }
-      Text(this.pickedKnowledge.name + ' · ' + this.pickedKnowledge.text.length + ' 字符').fontWeight(FontWeight.Bold).fontColor(this.ink)
-      Text(this.pickedKnowledge.text.slice(0,400)).fontColor(this.ink)
+    Button('选择知识文件（最多 8 份）').backgroundColor(this.green).enabled(!this.busy)
+      .onClick(() => { this.pickKnowledgeBatch(); })
+    Text('MD / TXT / SRT / VTT · 仅所选文件').fontSize(12).fontColor('#375749')
+    if (this.knowledgeBatch !== null) {
+      Text('可入库 ' + this.knowledgeBatch.accepted + ' 份 · 相同正文 ' + this.knowledgeBatch.duplicates + ' 份')
+        .fontWeight(FontWeight.Bold).fontColor(this.ink)
+      ForEach(this.knowledgeBatch.files,(file: KnowledgeFile) => {
+        Column({space:5}) {
+          Text((file.duplicate ? '重复，跳过 · ' : '待保存 · ') + file.name).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.ink)
+          Text(file.body.slice(0,140) + (file.body.length > 140 ? '…' : '')).fontSize(12).fontColor('#375749')
+        }.alignItems(HorizontalAlign.Start).width('100%').padding(8).backgroundColor('#FFFFFF').borderRadius(8)
+      })
       Row({space:8}) {
-        Button(this.pickedKnowledge.summary ? '确认保存字幕' : '确认保存完整原文').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveKnowledgeFile(); })
-        Button('取消').backgroundColor('#5D7667').onClick(() => { this.pickedKnowledge = null; })
+        Button('确认保存 ' + this.knowledgeBatch.accepted + ' 份').backgroundColor(this.green)
+          .enabled(!this.busy && this.knowledgeBatch.accepted > 0).onClick(() => { this.saveKnowledgeBatch(); })
+        Button('取消').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.knowledgeBatch = null; })
       }
     }
   }

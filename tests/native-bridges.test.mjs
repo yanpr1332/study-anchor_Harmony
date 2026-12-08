@@ -21,6 +21,7 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/knowledge-search-text') return load('vendor/desktop/knowledge-search-text.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
+      if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
     });
     return mod;
@@ -324,4 +325,52 @@ test('knowledge citation returns a matching original excerpt, source name, and t
  assert.equal(untimed.cue,'');
  assert.equal(api.findKnowledgeEvidence([note],'lecture.vtt')[0].label,'文件名匹配');
  assert.equal(api.findKnowledgeEvidence([note],'???').length,0);
+});
+
+test('batch planning preserves names and timestamps and skips exact duplicates atomically',async()=>{
+ const api=await harness('data/KnowledgeBatch.ts',{'@kit.ArkTS':{util:{}},'./WorkspaceModel':{
+   Item:FakeBackupItem,Workspace:FakeBackupWorkspace,cloneWorkspace:x=>JSON.parse(JSON.stringify(x)),
+   newItem:(data,title,detail,date)=>Object.assign(new FakeBackupItem(),{id:data.nextId++,title,detail,date})
+ }});
+ const data=new FakeBackupWorkspace();
+ data.notes=[Object.assign(new FakeBackupItem(),{id:1,detail:'already known',sourceFile:'old.txt'})];data.nextId=2;
+ const files=[api.prepareKnowledge('dup.md','.md','already known'),api.prepareKnowledge('new.md','.md','# Exact text'),
+   api.prepareKnowledge('clip.srt','.srt','1\n00:00:15,250 --> 00:00:19,000\nExact caption')];
+ const plan=api.planKnowledgeBatch(data,files,'2026-12-08');
+ assert.equal(data.notes.length,1);
+ assert.equal(plan.accepted,2);
+ assert.equal(plan.duplicates,1);
+ assert.deepEqual(Array.from(plan.data.notes,x=>x.sourceFile),['new.md','clip.srt','old.txt']);
+ assert.match(plan.data.notes[1].detail,/00:00:15.250 --> 00:00:19.000/);
+ assert.equal(api.planKnowledgeBatch(plan.data,files,'2026-12-08').accepted,0);
+ assert.throws(()=>api.prepareKnowledge('bad.srt','.srt','not a subtitle'));
+ assert.throws(()=>api.planKnowledgeBatch(data,Array.from({length:9},()=>files[1]),'2026-12-08'),/1 到 8/);
+});
+
+test('document picker multi-select closes every read and never returns a partially read batch',async()=>{
+ const completed=[];
+ const files={'one.md':'# One','two.txt':'Two'};
+ const util={TextDecoder:{create:(lang,opts)=>({decodeToString: bytes=>new TextDecoder(lang,opts).decode(bytes)})}};
+ let order=['one.md','two.txt'];
+ const permission={'@kit.AbilityKit':{common:{}},'@kit.ArkTS':{util},'@kit.CoreFileKit':{
+   picker:{DocumentSelectOptions:class{},DocumentViewPicker:class{async select(options){
+     assert.equal(options.maxSelectNumber,8);return order;
+   }}},
+   fileUri:{FileUri:class{constructor(uri){this.name=uri;}}},
+   fileIo:{OpenMode:{READ_ONLY:0},
+     async open(name){if(!(name in files))throw Error('missing');return {fd:{name,off:0}};},
+     async stat(fd){return {size:files[fd.name].length,isFile:()=>true};},
+     async read(fd,buf){
+       const s=files[fd.name];const b=new TextEncoder().encode(s.slice(fd.off,fd.off+buf.byteLength));
+       new Uint8Array(buf).set(b);fd.off+=b.length;return b.length;
+     },
+     async close(file){completed.push(file.fd.name);}
+   }
+ }};
+ const api=await harness('data/SelectedText.ets',permission);
+ assert.equal((await api.selectTexts({},['.md','.txt'],8)).map(f=>f.text).join(','),'# One,Two');
+ assert.deepEqual(completed,['one.md','two.txt']);
+ order=['one.md','bad.txt'];
+ await assert.rejects(api.selectTexts({},['.md','.txt'],8),/bad.txt.*整批未导入/);
+ assert.deepEqual(completed,['one.md','two.txt','one.md']);
 });

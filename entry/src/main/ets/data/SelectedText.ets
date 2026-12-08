@@ -5,7 +5,6 @@ import { util } from '@kit.ArkTS';
 export class SelectedText {
   name: string = '';
   suffix: string = '';
-  summary: string = '';
   text: string = '';
 }
 
@@ -16,7 +15,28 @@ export async function selectText(context: common.UIAbilityContext, suffixes: str
   const uris = await new picker.DocumentViewPicker(context).select(options);
   if (uris.length === 0) return null;
   if (uris.length !== 1) throw Error('每次只能导入一个文件。');
-  const uri = uris[0];
+  return readSelectedText(uris[0],suffixes,maxBytes);
+}
+
+export async function selectTexts(context: common.UIAbilityContext, suffixes: string[], maximum: number): Promise<SelectedText[]> {
+  const options = new picker.DocumentSelectOptions();
+  options.maxSelectNumber = maximum;
+  options.fileSuffixFilters = suffixes;
+  const uris = await new picker.DocumentViewPicker(context).select(options);
+  if (uris.length > maximum || new Set(uris).size !== uris.length) throw Error('文件选择无效，未导入。');
+  const files: SelectedText[] = [];
+  for (let index = 0; index < uris.length; index++) {
+    try { files.push(await readSelectedText(uris[index],suffixes,524288)); }
+    catch (_error) {
+      let name: string = '第 ' + (index+1) + ' 个文件';
+      try { name = new fileUri.FileUri(uris[index]).name.slice(0,200); } catch (_ignored) {}
+      throw Error(name + ' 无法读取，请检查格式、UTF-8 编码及 512 KiB 上限。整批未导入。');
+    }
+  }
+  return files;
+}
+
+async function readSelectedText(uri: string, suffixes: string[], maxBytes: number): Promise<SelectedText> {
   const name = new fileUri.FileUri(uri).name;
   const lower = name.toLowerCase();
   const suffix = suffixes.find((ending: string): boolean => lower.endsWith(ending));
