@@ -191,7 +191,9 @@ struct Index {
       } else if (screen === 2) {
         this.icsOpen = true;
         this.icsText = picked.text;
-        this.previewICS();
+        this.icsDraft = [];
+        this.icsCopies = [];
+        this.notice = '已读取所选 ICS，点击「预览」核对变更。';
       } else {
         if (picked.suffix === '.vtt' || picked.suffix === '.srt') {
           picked.text = knowledgeTranscript(picked.text,picked.suffix);
