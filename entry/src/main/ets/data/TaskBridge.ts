@@ -68,7 +68,7 @@ export function makeTaskFile(tasks: readonly Item[]): TaskFile {
     };
     const draft = validExportTask(input);
     const status = effectiveTaskStatus(task);
-    const progress = exportProgress(status);
+    const progress = exportProgress(task.status);
     const row: LocalTask = {
       id: '', title: draft.title, description: draft.description, dueDate: draft.dueDate,
       dueMinute: draft.dueMinute ?? undefined, priority: draft.priority,

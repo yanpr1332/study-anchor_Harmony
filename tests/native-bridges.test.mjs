@@ -42,6 +42,7 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/knowledge-search-text') return load('vendor/desktop/knowledge-search-text.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
+      if (name === './TaskBridge') return load('data/TaskBridge.ts');
       if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
       if (name === './CalendarBridge') return load('data/CalendarBridge.ts');
