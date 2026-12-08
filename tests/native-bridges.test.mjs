@@ -906,3 +906,40 @@ test('course calendar rejects expanded-bound or changed-course next links withou
     assert.equal(c.calls.length,3);
   }
 });
+
+test('keeps a timed card evidence snapshot and blocks grading after any local source revision',async()=>{
+  const e=await harness('data/CardEvidence.ts',{});
+  const k=await harness('data/KnowledgeEvidence.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  const note=m.newItem(w,'Timed','[00:00:01.000 --> 00:00:04.000]\nOriginal caption wording','2026-12-08');
+  note.sourceFile='Synthetic.vtt';w.notes.push(note);
+  const hit=k.firstKnowledgeEvidence(note);
+  assert.equal(hit.excerpt,'Original caption wording');
+  const card=m.newItem(w,'Question','Answer','2026-12-08');
+  card.cardEvidence=e.captureCardEvidence(hit);
+  assert.match(card.cardEvidence.cue,/00:00:01/);
+  assert.equal(e.cardEvidenceCurrent(card.cardEvidence,w.notes),true);
+  e.assertEvidenceForGrade(card,w.notes);
+  const draft=JSON.parse(JSON.stringify(w));
+  draft.notes[0].knowledgeRevision=1;
+  assert.throws(()=>e.assertEvidenceForGrade(card,draft.notes),/不能评分/);
+  assert.throws(()=>e.assertEvidenceForGrade(card,[]),/不能评分/);
+  assert.equal(card.cardEvidence.excerpt,'Original caption wording');
+  e.assertEvidenceForGrade(m.newItem(w,'Manual','Answer','2026-12-08'),[]);
+});
+
+test('study backup preserves citation text but never remaps a foreign local note ID',async()=>{
+  const e=await harness('data/CardEvidence.ts',{});
+  const k=await harness('data/KnowledgeEvidence.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const b=await harness('data/StudyBackup.ts',{});
+  const w=new m.Workspace(),note=m.newItem(w,'Local source','Exact excerpt','2026-12-08'),card=m.newItem(w,'Question','Answer','2026-12-08');
+  w.notes.push(note);w.cards.push(card);card.cardEvidence=e.captureCardEvidence(k.firstKnowledgeEvidence(note));
+  const raw=JSON.stringify(b.makeStudyBackup(w));
+  const backup=b.readStudyBackup(raw);
+  assert.equal(backup.cards[0].cardEvidence.noteId,0);
+  const restored=b.mergeStudyBackup(new m.Workspace(),backup).data;
+  assert.equal(restored.cards[0].cardEvidence.excerpt,'Exact excerpt');
+  assert.throws(()=>e.assertEvidenceForGrade(restored.cards[0],restored.notes),/不能评分/);
+});

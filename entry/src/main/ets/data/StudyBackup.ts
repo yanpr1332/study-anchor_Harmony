@@ -1,4 +1,4 @@
-import { Item, Workspace, cloneWorkspace, validDay } from './WorkspaceModel';
+import { CardEvidence, Item, Workspace, cloneWorkspace, validDay } from './WorkspaceModel';
 
 const FORMAT = 'study-anchor-harmony-study-data';
 const VERSION = 1;
@@ -62,6 +62,15 @@ function row(value: unknown, kind: string): Item {
     result.eventUid = str(r.eventUid ?? '',4096);
   } else if (kind === 'cards') {
     result.checks = num(r.checks,0,1000000);
+    if (r.cardEvidence!==undefined) {
+      const raw=object(r.cardEvidence);
+      const snapshot=new CardEvidence();
+      snapshot.excerpt=str(raw.excerpt,252);
+      snapshot.source=str(raw.source,240);
+      snapshot.cue=str(raw.cue ?? '',80);
+      if (!snapshot.excerpt.trim() || !snapshot.source.trim()) throw invalid();
+      result.cardEvidence=snapshot;
+    }
     if (r.lastReviewDay !== undefined) {
       const last = str(r.lastReviewDay,10);
       if (!validDay(last) || last >= result.date) throw invalid();

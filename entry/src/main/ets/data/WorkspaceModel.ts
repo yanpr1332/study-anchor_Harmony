@@ -1,5 +1,13 @@
 import { dayOffset, validCivilDay } from '../vendor/desktop/planning-model';
 
+export class CardEvidence {
+  noteId: number = 0;
+  noteRevision: number = 0;
+  excerpt: string = '';
+  source: string = '';
+  cue: string = '';
+}
+
 export class Item {
   id: number = 0;
   title: string = '';
@@ -8,6 +16,8 @@ export class Item {
   done: boolean = false;
   checks: number = 0;
   lastReviewDay?: string;
+  knowledgeRevision?: number;
+  cardEvidence?: CardEvidence;
   reviewRevision?: number;
   redemptionRewardId?: number;
   rewardCost?: number;

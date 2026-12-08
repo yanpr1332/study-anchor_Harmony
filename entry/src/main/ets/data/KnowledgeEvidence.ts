@@ -72,3 +72,21 @@ export function evidenceAnswer(hit: EvidenceHit): string {
   const source = hit.note.sourceFile || hit.note.sourceWeb || '本机笔记：' + hit.note.title;
   return hit.excerpt + '\n\n来源：' + source + (hit.cue ? '\n' + hit.cue : '');
 }
+
+export function firstKnowledgeEvidence(note: Item): EvidenceHit {
+  const hit=new EvidenceHit(note);
+  let body=note.detail.trim();
+  if (/\.(?:srt|vtt)$/i.test(note.sourceFile ?? '')) {
+    for (const segment of body.split(/\n\n+/)) {
+      const timing=transcriptEvidenceRange(segment);
+      const boundary=segment.indexOf('\n');
+      const line=boundary>=0 ? segment.slice(boundary+1).trim() : '';
+      if(timing && line) {hit.cue=transcriptCueHeader(timing);body=line;break;}
+    }
+  }
+  let stop=Math.min(EXCERPT,body.length);
+  if (stop<body.length && /[\ud800-\udbff]/.test(body[stop-1])) stop--;
+  hit.excerpt=body.slice(0,stop)+(stop<body.length?'…':'');
+  hit.label='正文匹配';
+  return hit;
+}

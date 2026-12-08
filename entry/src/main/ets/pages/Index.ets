@@ -12,7 +12,9 @@ import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FIL
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
-import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
+import { captureCardEvidence, cardEvidenceCurrent, assertEvidenceForGrade } from '../data/CardEvidence';
+import { CardEvidence } from '../data/WorkspaceModel';
+import { EvidenceHit, findKnowledgeEvidence, firstKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { RewardOffer } from '../data/WorkspaceModel';
 import { RewardQuote, availableRewards, saveRewardOffer, toggleRewardOffer, quoteReward, commitReward } from '../data/VirtualRewards';
 import { gradeReview, isCardDue, moveReview, reviewRevision } from '../data/ReviewSchedule';
@@ -71,6 +73,7 @@ struct Index {
   @State reveal: number = 0;
   @State reviewToday: string = dayKey(new Date());
   @State reviewUpcoming: boolean = false;
+  @State evidenceDraft: CardEvidence | null = null;
   @State reviewTarget: number = 0;
   @State reviewDate: string = '';
   private reviewExpected: number = 0;
@@ -165,6 +168,7 @@ struct Index {
     this.edit = 0;
     this.reveal = 0;
     this.reviewTarget = 0;
+    this.evidenceDraft = null;
   }
 
   list(data: Workspace, screen: number): Item[] {
@@ -204,9 +208,16 @@ struct Index {
     if (this.edit === 0 && rows.length >= 300) { this.notice = '此类记录最多 300 条。'; return; }
     let item: Item | undefined = rows.find((row: Item): boolean => row.id === this.edit);
     if (this.edit !== 0 && !item) { this.notice = '此记录已变化，请重新选择。'; return; }
+    const evidence=this.evidenceDraft;
+    if (screen===4 && this.edit===0 && evidence && !cardEvidenceCurrent(evidence,next.notes)) {
+      this.notice='来源已变化，未保存卡片，请重新选择原文。';
+      return;
+    }
+    if (screen===3 && item && (item.title!==title||item.detail!==detail)) item.knowledgeRevision=(item.knowledgeRevision??0)+1;
     const date = screen === 1 ? detail : screen === 2 ? this.date : dayKey(new Date());
     if (!item) {
       item = newItem(next,title,screen === 1 ? this.notes.trim() : detail,date);
+      if (screen===4 && evidence) item.cardEvidence=evidence;
       rows.unshift(item);
     } else {
       item.title = title;
@@ -229,6 +240,7 @@ struct Index {
   }
 
   editEntry(item: Item): void {
+    this.evidenceDraft=null;
     this.edit = item.id;
     this.title = item.title;
     this.detail = this.tab === 1 ? item.date : item.detail;
@@ -696,6 +708,7 @@ struct Index {
     const row = next.cards.find((r: Item): boolean => r.id === item.id);
     if (!row) return;
     try {
+      assertEvidenceForGrade(row,next.notes);
       gradeReview(row,reviewRevision(item),remembered,dayKey(new Date()));
       if (await this.save(next,'下次复习：' + row.date)) { this.reveal = 0; this.reviewTarget = 0; }
     } catch (error) { this.notice=error instanceof Error ? error.message : '未记录评分。'; }
@@ -877,6 +890,16 @@ struct Index {
       }
       if (item.date) { Text(item.date).fontSize(12).fontColor('#375749') }
       if (this.tab === 1) { Text(this.taskMeta(item)).fontSize(12).fontColor('#375749') }
+      if (this.tab===4 && item.cardEvidence) {
+        if (!cardEvidenceCurrent(item.cardEvidence,this.data.notes)) {
+          Text('原文已变更或不可用，暂不能评分。').fontSize(13).fontColor('#923E30')
+        }
+        if (this.reveal===item.id) {
+          Text('原文快照：'+item.cardEvidence.excerpt).fontSize(13).fontColor('#375749')
+          Text('来源：'+item.cardEvidence.source+(item.cardEvidence.cue ? '\n'+item.cardEvidence.cue : ''))
+            .fontSize(12).fontColor('#375749')
+        }
+      }
       if (this.tab === 4 && this.reveal === item.id) { Text(item.detail).fontSize(16).fontColor(this.ink) }
       Row({space:8}) {
         if (this.tab === 1) {
@@ -885,7 +908,8 @@ struct Index {
         }
         if (this.tab === 4 && this.reveal !== item.id) {
           Button('查看答案').fontSize(13).backgroundColor(this.green).onClick(() => { this.reveal = item.id; })
-        } else if (this.tab === 4 && isCardDue(item,this.reviewToday)) {
+        } else if (this.tab === 4 && isCardDue(item,this.reviewToday) &&
+          (!item.cardEvidence || cardEvidenceCurrent(item.cardEvidence,this.data.notes))) {
           Button('记住了').fontSize(13).backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.grade(item,true); })
           Button('再复习').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.grade(item,false); })
         }
@@ -894,6 +918,10 @@ struct Index {
             .onClick(() => { this.openNote = this.openNote === item.id ? 0 : item.id; })
         }
         Button('编辑').fontSize(13).backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.editEntry(item); })
+      }
+      if (this.tab===3 && item.detail.trim()) {
+        Button('按开头摘录制卡').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.draftEvidenceCard(firstKnowledgeEvidence(item),true); })
       }
       if (this.tab === 4) { this.reviewControls(item) }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
@@ -971,6 +999,9 @@ struct Index {
       } else {
         TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(this.tab === 3 ? 40000 : 1400)
           .height(this.tab === 3 ? 95 : 66).onChange((s: string) => { this.detail = s; })
+      }
+      if (this.tab===4 && this.evidenceDraft) {
+        Text('将保留原文引用：'+this.evidenceDraft.source).fontSize(13).fontColor('#375749')
       }
       Row({space:8}) {
         Button(this.edit === 0 ? '添加' : '保存修改').backgroundColor(this.green)
@@ -1175,10 +1206,18 @@ struct Index {
     this.searched = this.query.trim().length > 0;
   }
 
-  draftEvidenceCard(hit: EvidenceHit): void {
-    this.go(4);
-    this.detail = evidenceAnswer(hit);
-    this.notice = '已填入摘录和来源。请填写问题，确认后才保存复习卡。';
+  draftEvidenceCard(hit: EvidenceHit, prefill: boolean = false): void {
+    if (this.busy) return;
+    try {
+      const evidence=captureCardEvidence(hit);
+      if(!cardEvidenceCurrent(evidence,this.data.notes)) throw Error('原文已变化，请重新选择。');
+      this.go(4);
+      this.reviewUpcoming=false;
+      this.evidenceDraft=evidence;
+      if(prefill) this.title='复述「'+hit.note.title.slice(0,60)+'」的原文摘录';
+      this.detail=evidenceAnswer(hit);
+      this.notice = '已填入摘录和来源。确认后才保存复习卡。';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未选择有效原文。'; }
   }
 
   @Builder evidenceList() {
