@@ -14,6 +14,7 @@ export class Item {
   eventUid: string = '';
   sourceFile: string = '';
   sourceWeb: string = '';
+  prerequisiteIds?: number[];
   planTaskId: number = 0;
   canvasKey: string = '';
   focusElapsedSeconds?: number;

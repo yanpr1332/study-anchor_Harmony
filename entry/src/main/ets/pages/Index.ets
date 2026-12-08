@@ -13,6 +13,7 @@ import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
   effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
+import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../data/TaskPrerequisites';
 import { armFocus, settleFocus, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
@@ -36,6 +37,7 @@ struct Index {
   @State deadlineTime: string = '';
   @State taskPriority: string = 'normal';
   @State taskStatusDraft: string = 'todo';
+  @State prereqDraft: number[] = [];
   private checkedMinute: number = -1;
   @State knowledgeBatch: KnowledgeBatch | null = null;
   @State openNote: number = 0;
@@ -136,6 +138,7 @@ struct Index {
   clearForm(): void {
     this.taskPriority = 'normal';
     this.taskStatusDraft = 'todo';
+    this.prereqDraft = [];
     this.title = '';
     this.deadlineTime = '';
     this.detail = '';
@@ -195,10 +198,11 @@ struct Index {
       item.date = taskDraft.date;
       item.dueMinute = taskDraft.dueMinute;
       item.priority = taskDraft.priority;
+      if (this.edit !== 0) item.prerequisiteIds = this.prereqDraft.slice();
       try { setTaskStatus(next,item,this.taskStatusDraft); }
       catch (_error) { this.notice = '待办状态无效。'; return; }
       this.draftPlan = null;
-      this.planTasks = this.planTasks.filter((id:number):boolean => next.tasks.some(r=>r.id===id && taskIsActive(r)));
+      this.planTasks = this.planTasks.filter((id:number):boolean => eligibleLocalPlan(next).some(r=>r.id===id));
     }
     if (await this.save(next,'已保存到本机')) this.clearForm();
   }
@@ -212,6 +216,26 @@ struct Index {
     if (this.tab === 1) {
       this.taskPriority = effectiveTaskPriority(item);
       this.taskStatusDraft = effectiveTaskStatus(item);
+      this.prereqDraft = (item.prerequisiteIds ?? []).slice();
+    }
+  }
+
+  prereqCandidates(): Item[] {
+    return this.data.tasks.filter((r:Item):boolean=>r.id!==this.edit && !this.prereqDraft.includes(r.id));
+  }
+
+  prereqOptions(): SelectOption[] {
+    return this.prereqCandidates().map((task:Item):SelectOption=>({value:task.title}));
+  }
+
+  selectPrerequisite(index: number): void {
+    const candidate=this.prereqCandidates()[index];
+    if (!candidate || this.busy) return;
+    try {
+      this.prereqDraft=appendPrerequisite(this.data.tasks,this.edit,this.prereqDraft,candidate.id);
+      this.notice='';
+    } catch (error) {
+      this.notice=error instanceof Error ? error.message : '未添加前置待办。';
     }
   }
 
@@ -739,6 +763,21 @@ struct Index {
     }.width('100%')
   }
 
+  @Builder prerequisiteEditor() {
+    Text('本机前置待办').fontSize(13).fontColor(this.ink).fontWeight(FontWeight.Bold)
+    ForEach(this.prereqDraft,(id:number) => {
+      Row({space:6}) {
+        Text(prerequisiteLabel(this.data.tasks,id)).layoutWeight(1).fontSize(13).fontColor(this.ink)
+        Button('移除').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.prereqDraft=this.prereqDraft.filter((v:number):boolean=>v!==id); })
+      }.width('100%')
+    },(id:number):string=>id.toString())
+    if (this.prereqCandidates().length>0) {
+      Select(this.prereqOptions()).value('添加前置待办').width('100%').enabled(!this.busy)
+        .onSelect((index:number) => { this.selectPrerequisite(index); })
+    }
+  }
+
   @Builder editor() {
     Column({space:9}) {
       TextInput({placeholder: this.tab === 4 ? '问题' : '标题',text:this.title}).maxLength(80)
@@ -750,6 +789,7 @@ struct Index {
           .onChange((s: string) => { this.deadlineTime = s; })
         TextInput({placeholder:'备注（可选）',text:this.notes}).maxLength(1400).onChange((s:string) => { this.notes = s; })
         this.taskWorkflowFields()
+        if (this.edit !== 0) { this.prerequisiteEditor() }
       } else {
         TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(this.tab === 3 ? 40000 : 1400)
           .height(this.tab === 3 ? 95 : 66).onChange((s: string) => { this.detail = s; })
@@ -1119,6 +1159,8 @@ struct Index {
         .fontColor(this.ink)
       Text('待复习 ' + this.data.cards.filter((r: Item): boolean => r.date <= dayKey(new Date())).length +
         ' 张 · 积分 ' + this.data.points).fontColor(this.ink)
+      Text('等待前置待办 ' + this.data.tasks.filter((r:Item):boolean=>taskIsActive(r) && !prerequisitesReady(this.data.tasks,r)).length + ' 项')
+        .fontSize(13).fontColor('#375749')
       Button('查看待办').backgroundColor(this.green).onClick(() => { this.go(1); })
     }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor('#DFEDE3').borderRadius(16)
     this.deadlinePane(3)
@@ -1189,6 +1231,9 @@ struct Index {
         Button('确认写入日历').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.applyPlan(); })
       }
     }
+    ForEach(this.data.tasks.filter((r:Item):boolean=>taskIsActive(r) && !prerequisitesReady(this.data.tasks,r)),(r:Item) => {
+      Text('等待前置 · ' + r.title).fontSize(13).fontColor('#923E30')
+    },(r:Item):string=>r.id.toString()+r.title)
     ForEach(eligibleLocalPlan(this.data),(task:Item) => {
       Button((this.planTasks.includes(task.id) ? '✓ ' : '+ ') + task.title + (task.date ? ' · ' + task.date : ''))
         .fontSize(14).width('100%').backgroundColor(this.planTasks.includes(task.id) ? this.green : '#5D7667')

@@ -1,3 +1,4 @@
+import { prerequisitesReady } from './TaskPrerequisites';
 import { taskIsActive } from './TaskBridge';
 import { Item, Workspace, dayKey, shiftDay, validDay, cloneWorkspace, newItem } from './WorkspaceModel';
 import { timesOverlap } from '../vendor/desktop/fixed-calendar-model';
@@ -27,7 +28,7 @@ function priority(task: Item): number {
 
 export function eligibleLocalPlan(data: Workspace): Item[] {
   const already = new Set<number>(data.events.map(event=>event.planTaskId ?? 0));
-  return data.tasks.filter(task=>taskIsActive(task) && !already.has(task.id)).sort((a,b)=>
+  return data.tasks.filter(task=>taskIsActive(task) && prerequisitesReady(data.tasks,task) && !already.has(task.id)).sort((a,b)=>
     (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31') ||
     ((a.dueMinute ?? -1) < 0 ? 1440 : a.dueMinute)-((b.dueMinute ?? -1) < 0 ? 1440 : b.dueMinute) ||
     priority(a)-priority(b) || a.id-b.id);
@@ -65,7 +66,7 @@ export function previewLocalPlan(data: Workspace, selected: number[], low: numbe
   }
   const out = new LocalPlanDraft();
   const open = eligibleLocalPlan(data).filter(task=>selected.includes(task.id));
-  if (open.length !== selected.length) throw Error('部分待办已完成、已安排或不再可用，请重新选择。');
+  if (open.length !== selected.length) throw Error('部分待办已完成、已安排、前置待办未完成或不再可用，请重新选择。');
   let free = gridList(data,now,low,high);
   const today=dayKey(new Date(now));
   for (const task of open) {

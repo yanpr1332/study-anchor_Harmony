@@ -42,6 +42,7 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/knowledge-search-text') return load('vendor/desktop/knowledge-search-text.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
+      if (name === './TaskPrerequisites') return load('data/TaskPrerequisites.ts');
       if (name === './TaskBridge') return load('data/TaskBridge.ts');
       if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
@@ -687,4 +688,46 @@ test('focus early exit has bounded elapsed time and no reward; legacy sessions r
   f.armFocus(w,1,0,now+120000);
   assert.equal(f.settleFocus(w,now+119999,true).focusElapsedSeconds,0);
   assert.equal(w.points,4);
+});
+
+test('local prerequisites reject self, duplicate, indirect cycle and oversized graph edits',async()=>{
+  const f=await harness('data/TaskPrerequisites.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const w=new m.Workspace();
+  for(let i=0;i<15;i++) w.tasks.push(m.newItem(w,'Synthetic '+i,'',''));
+  const [a,b,c]=w.tasks;
+  assert.throws(()=>f.appendPrerequisite(w.tasks,a.id,[],a.id),/循环/);
+  a.prerequisiteIds=f.appendPrerequisite(w.tasks,a.id,[],b.id);
+  b.prerequisiteIds=f.appendPrerequisite(w.tasks,b.id,[],c.id);
+  assert.throws(()=>f.appendPrerequisite(w.tasks,c.id,[],a.id),/循环/);
+  assert.throws(()=>f.appendPrerequisite(w.tasks,a.id,a.prerequisiteIds,b.id),/已添加/);
+  assert.throws(()=>f.appendPrerequisite(w.tasks,a.id,w.tasks.slice(1,13).map(r=>r.id),14),/12/);
+  assert.equal(f.prerequisitesReady(w.tasks,a),false);
+  assert.equal(f.prerequisitesReady(w.tasks,c),true);
+});
+
+test('local planner unlocks only after the direct prerequisite is complete, then fails closed on stale or missing data',async()=>{
+  const f=await harness('data/TaskPrerequisites.ts',{});
+  const m=await harness('data/WorkspaceModel.ts',{});
+  const p=await harness('data/LocalPlanner.ts',{});
+  const w=new m.Workspace(), now=new Date(2026,11,8,8).getTime();
+  const old=m.newItem(w,'Existing untouched event','','2026-12-08');
+  old.eventStart=600;old.eventDuration=30;w.events.push(old);
+  const a=m.newItem(w,'Dependent','','2026-12-08'),b=m.newItem(w,'Prerequisite','','');
+  w.tasks.push(a,b);
+  a.prerequisiteIds=f.appendPrerequisite(w.tasks,a.id,[],b.id);
+  assert.ok(!p.eligibleLocalPlan(w).some(r=>r.id===a.id));
+  assert.throws(()=>p.previewLocalPlan(w,[a.id],540,660,30,now),/前置/);
+  b.status='completed';
+  const draft=p.previewLocalPlan(w,[a.id],540,660,30,now);
+  assert.ok(draft.blocks.length>0);
+  const saved=p.commitLocalPlan(w,draft,[a.id],540,660,30,now);
+  assert.equal(saved.events[0].id,old.id);
+  assert.equal(saved.tasks[0].done,false);
+  b.status='todo';
+  assert.throws(()=>p.commitLocalPlan(w,draft,[a.id],540,660,30,now),/前置/);
+  w.tasks.pop();
+  assert.match(f.prerequisiteLabel(w.tasks,b.id),/不可用/);
+  assert.equal(f.prerequisitesReady(w.tasks,a),false);
+  assert.equal(w.events.length,1);
 });
