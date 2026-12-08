@@ -18,6 +18,7 @@ async function harness(path, mocks) {
         for (const [key,value] of Object.entries(mocks[name])) this.setExport(key,value);
       },{context});
       if (name === '../vendor/desktop/canvas-model') return load('vendor/desktop/canvas-model.ts');
+      if (name === '../vendor/desktop/knowledge-search-text') return load('vendor/desktop/knowledge-search-text.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
@@ -308,4 +309,19 @@ test('rejects cancellation invitations and folded cancellation properties',async
   assert.throws(()=>api.ensureNoCalendarCancellation('BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nEND:VCALENDAR'),/取消指令/);
   assert.throws(()=>api.ensureNoCalendarCancellation('STATUS:CAN\r\n CELLED'),/取消指令/);
   api.ensureNoCalendarCancellation('DESCRIPTION:STATUS:CANCELLED');
+});
+
+test('knowledge citation returns a matching original excerpt, source name, and the correct cue',async()=>{
+ const api=await harness('data/KnowledgeEvidence.ts',{'@kit.ArkTS':{util:{}}});
+ const note={id:2,title:'Lecture',sourceFile:'lecture.VTT',detail:'[00:00:01.000 --> 00:00:02.000]\nEarly text\n\n'+
+   '[00:00:25.000 --> 00:00:30.000]\n'+'前'.repeat(380)+' Late-target clue'};
+ const [hit]=api.findKnowledgeEvidence([note],'late target');
+ assert.match(hit.excerpt,/Late-target clue/);
+ assert.doesNotMatch(hit.excerpt,/Early text/);
+ assert.equal(hit.cue,'[00:00:25.000 --> 00:00:30.000]');
+ assert.match(api.evidenceAnswer(hit),/来源：lecture.VTT/);
+ const untimed=api.findKnowledgeEvidence([{...note,sourceFile:'lecture.txt'}],'late target')[0];
+ assert.equal(untimed.cue,'');
+ assert.equal(api.findKnowledgeEvidence([note],'lecture.vtt')[0].label,'文件名匹配');
+ assert.equal(api.findKnowledgeEvidence([note],'???').length,0);
 });

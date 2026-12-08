@@ -9,7 +9,7 @@ import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBr
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
-import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
+import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
 @Entry
@@ -33,6 +33,8 @@ struct Index {
   private checkedMinute: number = -1;
   @State pickedKnowledge: SelectedText | null = null;
   @State openNote: number = 0;
+  @State searched: boolean = false;
+  @State knowledgeHits: EvidenceHit[] = [];
   @State canvasToken: string = '';
   @State courses: CourseChoice[] = [];
   @State canvasDraft: CanvasPreview[] = [];
@@ -88,6 +90,7 @@ struct Index {
       await this.store.save(next);
       this.data = next;
       this.refreshDeadlines(Date.now());
+      if (this.searched) this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query);
       this.notice = message;
       return true;
     } catch (_error) {
@@ -230,7 +233,7 @@ struct Index {
     if (await this.save(next,picked.summary ? '已保存带时间码的字幕，仅在本机。' : '已保存完整原文，仅在本机。')) {
       this.pickedKnowledge = null;
       this.openNote = note.id;
-      this.query = '';
+      this.clearEvidence();
     }
   }
 
@@ -489,10 +492,7 @@ struct Index {
   shown(): Item[] {
     const today = dayKey(new Date());
     if (this.tab === 2) return this.data.events.filter((r: Item): boolean => r.date === this.date);
-    if (this.tab === 3) {
-      const key = normalizeFuzzy(this.query.trim());
-      return this.data.notes.filter((r: Item): boolean => normalizeFuzzy(r.title + ' ' + r.detail).includes(key));
-    }
+    if (this.tab === 3) return this.data.notes;
     if (this.tab === 4) return this.data.cards.filter((r: Item): boolean => r.date <= today);
     return this.data.tasks;
   }
@@ -680,6 +680,52 @@ struct Index {
     }
   }
 
+  clearEvidence(): void {
+    this.query = '';
+    this.searched = false;
+    this.knowledgeHits = [];
+  }
+
+  searchKnowledge(): void {
+    this.openNote = 0;
+    this.knowledgeHits = findKnowledgeEvidence(this.data.notes,this.query);
+    this.searched = this.query.trim().length > 0;
+  }
+
+  draftEvidenceCard(hit: EvidenceHit): void {
+    this.go(4);
+    this.detail = evidenceAnswer(hit);
+    this.notice = '已填入摘录和来源。请填写问题，确认后才保存复习卡。';
+  }
+
+  @Builder evidenceList() {
+    if (this.knowledgeHits.length === 0) {
+      Text('没有找到匹配的文本片段。').fontColor('#375749')
+    } else {
+      Text('找到 ' + this.knowledgeHits.length + ' 条笔记' +
+        (this.knowledgeHits.length > MAX_VISIBLE_HITS ? '，显示前 50 条，请缩小范围。' : '')).fontColor('#375749')
+    }
+    ForEach(this.knowledgeHits.slice(0,MAX_VISIBLE_HITS), (hit: EvidenceHit) => {
+      Column({space:8}) {
+        Text(hit.note.title).fontWeight(FontWeight.Bold).fontColor(this.ink)
+        Text(hit.label + ' · ' + (hit.note.sourceFile || '本机笔记')).fontSize(12).fontColor('#375749')
+        if (hit.cue) { Text(hit.cue).fontSize(13).fontColor(this.ink) }
+        Text(hit.excerpt).fontSize(14).fontColor(this.ink)
+        Row({space:8}) {
+          Button(this.openNote === hit.note.id ? '收起正文' : '查看本机全文').fontSize(12).backgroundColor(this.green)
+            .onClick(() => { this.openNote = this.openNote === hit.note.id ? 0 : hit.note.id; })
+          if (hit.label === '正文匹配') {
+            Button('预填复习卡').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+              .onClick(() => { this.draftEvidenceCard(hit); })
+          }
+        }
+        if (this.openNote === hit.note.id) {
+          Text(hit.note.detail).fontSize(14).fontColor(this.ink).copyOption(CopyOptions.LocalDevice)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor('#FFFFFF').borderRadius(12)
+    }, (hit: EvidenceHit): string => hit.note.id.toString() + ':' + hit.label + ':' + hit.excerpt + ':' + hit.cue)
+  }
+
   @Builder records() {
     if (this.tab === 2) {
       Row({space:8}) {
@@ -696,7 +742,16 @@ struct Index {
       }
     }
     if (this.tab === 3) {
-      TextInput({placeholder:'搜索标题或正文',text:this.query}).onChange((s: string) => { this.query = s; })
+      TextInput({placeholder:'搜索正文、标题或文件名',text:this.query}).maxLength(100).enterKeyType(EnterKeyType.Search)
+        .onChange((s: string) => { this.query = s; this.searched = false; })
+        .onSubmit(() => { this.searchKnowledge(); })
+      Row({space:8}) {
+        Button('搜索本机知识').backgroundColor(this.green).enabled(this.query.trim().length > 0 && !this.busy)
+          .onClick(() => { this.searchKnowledge(); })
+        if (this.query) {
+          Button('清除搜索').backgroundColor('#5D7667').onClick(() => { this.clearEvidence(); })
+        }
+      }
     }
     if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
     if (this.tab === 3) { this.knowledgeImport() }
@@ -704,10 +759,14 @@ struct Index {
     if (this.tab === 1) { this.deadlinePane(300) }
     if (this.tab === 1) { this.csvImport() }
     if (this.tab === 2) { this.icsImport() }
+    if (this.tab === 3 && this.searched) {
+      this.evidenceList()
+    } else {
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
     ForEach(this.shown(), (item: Item) => {
       this.row(item)
     }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString())
+    }
   }
 
   async exportStudyData(): Promise<void> {
