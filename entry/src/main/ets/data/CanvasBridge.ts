@@ -96,6 +96,8 @@ function allowedTime(value: unknown, now: number, opens: boolean): boolean {
   return Number.isFinite(time) && (opens ? now >= time : now < time);
 }
 
+function notLocked(value: unknown): boolean { return value === false || value === undefined; }
+
 function studentModuleState(state: unknown): boolean {
   return state === 'unlocked' || state === 'started' || state === 'completed';
 }
@@ -107,7 +109,7 @@ function visibleModule(row: Record<string,unknown>, courseId: number, now: numbe
   return (row.course_id === undefined || row.course_id === courseId) &&
     (row.workflow_state === undefined || row.workflow_state === 'active') &&
     (row.published === true || (row.published === undefined && studentOpen)) &&
-    (row.state === undefined || studentOpen) && row.locked_for_user !== true &&
+    (row.state === undefined || studentOpen) && notLocked(row.locked_for_user) &&
     (!hasPrerequisites || studentOpen) &&
     allowedTime(row.unlock_at,now,true) && allowedTime(row.lock_at,now,false);
 }
@@ -117,7 +119,7 @@ function visibleModulePage(row: Record<string,unknown>, moduleId: number, course
   const detail = canvasRecord(row.content_details);
   return row.module_id === moduleId && (row.course_id === undefined || row.course_id === courseId) &&
     row.type === 'Page' && (row.published === true || (row.published === undefined && studentOpen)) &&
-    row.locked_for_user !== true && detail?.locked_for_user !== true &&
+    notLocked(row.locked_for_user) && notLocked(detail?.locked_for_user) &&
     (!sequential || row.locked_for_user === false || detail?.locked_for_user === false) &&
     (row.content_details === undefined || row.content_details === null || detail !== null) &&
     allowedTime(row.unlock_at,now,true) && allowedTime(row.lock_at,now,false) &&
@@ -254,7 +256,8 @@ export class CanvasReadSession {
     const value = (await this.json(path)).data;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) throw Error('Canvas 未返回页面。');
     const row = value as Record<string,unknown>;
-    if (row.page_id !== id || (slug && row.url !== slug) || row.published !== true || row.locked_for_user === true ||
+    if (row.page_id !== id || (slug && row.url !== slug) || row.published !== true || !notLocked(row.locked_for_user) ||
+        (slug && (!allowedTime(row.unlock_at,Date.now(),true) || !allowedTime(row.lock_at,Date.now(),false))) ||
         typeof row.title !== 'string' || !row.title.trim() || typeof row.body !== 'string' || row.body.length > 200000) {
       throw Error('页面未发布、无权限、数据不符或正文过大，未导入。');
     }
@@ -344,7 +347,7 @@ export class CanvasReadSession {
     const ambiguous = new Set<string>();
     for (const value of rows) {
       const row = canvasRecord(value);
-      if (!row || row.published !== true || row.locked_for_user === true ||
+      if (!row || row.published !== true || !notLocked(row.locked_for_user) ||
           (row.course_id !== undefined && row.course_id !== course) ||
           typeof row.url !== 'string' || typeof row.page_id !== 'number' ||
           !Number.isSafeInteger(row.page_id)||row.page_id<1) continue;

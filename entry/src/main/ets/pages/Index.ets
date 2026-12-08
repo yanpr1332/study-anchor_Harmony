@@ -6,7 +6,7 @@ import { CalendarComparison, applyCalendar, compareCalendar } from '../data/Cale
 import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
 import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
-import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
+import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice, CanvasModuleChoice, CanvasModulePageChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FILE_MAX_BYTES } from '../data/CalendarBridge';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
