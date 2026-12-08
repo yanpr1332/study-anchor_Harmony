@@ -17,7 +17,10 @@ async function harness(path, mocks) {
     './ics-timezone': {
       deviceTimeZone:()=> 'Asia/Shanghai',
       ianaParts(){throw Error('Timezone adapter unavailable in floating-date fixture');},
-      resolveIanaTime(){throw Error('Timezone adapter unavailable in floating-date fixture');}
+      resolveIanaTime(year,month,day,hour,minute,second,zone){
+        assert.equal(zone,'Asia/Shanghai');
+        return new Date(Date.UTC(year,month-1,day,hour-8,minute,second));
+      }
     }
   };
   mocks={...defaults,...mocks};
