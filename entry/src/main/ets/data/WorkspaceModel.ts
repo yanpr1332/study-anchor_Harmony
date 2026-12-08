@@ -35,6 +35,7 @@ export class Item {
   eventDuration: number = 0;
   eventLocation: string = '';
   eventUid: string = '';
+  fixedSeriesId?: number;
   sourceFile: string = '';
   sourceWeb: string = '';
   prerequisiteIds?: number[];
