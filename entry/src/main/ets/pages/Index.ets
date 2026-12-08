@@ -1,3 +1,4 @@
+import { FixedCourseInput, FixedCourseCandidate, previewFixedCourse, applyFixedCourse } from '../data/FixedCourse';
 import { isLatexFile, localLatexReading } from '../data/LatexKnowledge';
 import { KnowledgeBatch, KnowledgeFile, KNOWLEDGE_BATCH_LIMIT, planKnowledgeBatch, prepareKnowledge } from '../data/KnowledgeBatch';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
@@ -83,6 +84,13 @@ struct Index {
   @State reviewTarget: number = 0;
   @State reviewDate: string = '';
   private reviewExpected: number = 0;
+  @State fixedOpen: boolean = false;
+  @State fixedTitle: string = '';
+  @State fixedDay: string = '';
+  @State fixedClock: string = '08:00';
+  @State fixedDuration: number = 60;
+  @State fixedWeeks: number = 4;
+  @State fixedDraft: FixedCourseCandidate[] = [];
   @State draftPlan: LocalPlanDraft | null = null;
   @State planIncluded: number[] = [];
   @State planUndoDraft: Item[] = [];
@@ -161,6 +169,8 @@ struct Index {
     this.icsDraft = [];
     this.icsCopies = [];
     this.planUndoDraft = [];
+    this.fixedDraft = [];
+    this.fixedOpen = false;
     this.tab = index;
     this.notice = '';
     this.clearForm();
@@ -1451,6 +1461,93 @@ struct Index {
     }, (hit: EvidenceHit): string => hit.note.id.toString() + ':' + hit.label + ':' + hit.excerpt + ':' + hit.cue)
   }
 
+  fixedCourseInput(): FixedCourseInput {
+    const input=new FixedCourseInput();
+    input.title=this.fixedTitle; input.day=this.fixedDay; input.clock=this.fixedClock;
+    input.duration=this.fixedDuration; input.weeks=this.fixedWeeks;
+    return input;
+  }
+
+  startFixedCourse(): void {
+    this.fixedOpen=!this.fixedOpen;
+    this.fixedDraft=[];
+    if (this.fixedOpen) {
+      this.fixedDay=this.date;
+      this.fixedTitle='';
+      this.fixedClock='08:00';
+    }
+  }
+
+  makeFixedCourse(): void {
+    this.fixedDraft=[];
+    try {
+      this.fixedDraft=previewFixedCourse(this.data,this.fixedCourseInput(),dayKey(new Date()));
+      this.notice='请先检查课程日期、时间和冲突。尚未写入。';
+    } catch (error) { this.notice=error instanceof Error ? error.message : '未生成固定课程预览。'; }
+  }
+
+  async saveFixedCourse(): Promise<void> {
+    if (!this.fixedOpen || this.busy || !this.fixedDraft.length) return;
+    try {
+      const count=this.fixedDraft.filter(r=>r.kind==='new').length;
+      const next=applyFixedCourse(this.data,this.fixedCourseInput(),dayKey(new Date()),this.fixedDraft,true);
+      if (await this.save(next,'已写入 '+count+' 次固定课程，原日程未修改。')) {
+        this.date=this.fixedDay;
+        this.fixedDraft=[];
+        this.fixedOpen=false;
+      }
+    } catch (error) { this.fixedDraft=[]; this.notice=error instanceof Error ? error.message : '未保存固定课程。'; }
+  }
+
+  @Builder fixedCoursePane() {
+    Button(this.fixedOpen?'收起固定课程':'新建固定课程').backgroundColor('#5D7667').enabled(!this.busy)
+      .onClick(() => { this.startFixedCourse(); })
+    if (this.fixedOpen) {
+      Text('从起始日期按周重复；有冲突时不写入。').fontSize(13).fontColor('#375749')
+      TextInput({placeholder:'课程名称',text:this.fixedTitle}).maxLength(80)
+        .onChange((v:string)=>{ this.fixedTitle=v; this.fixedDraft=[]; })
+      Row({space:6}) {
+        TextInput({placeholder:'YYYY-MM-DD',text:this.fixedDay}).maxLength(10).layoutWeight(3)
+          .onChange((v:string)=>{ this.fixedDay=v; this.fixedDraft=[]; })
+        TextInput({placeholder:'HH:mm',text:this.fixedClock}).maxLength(5).layoutWeight(2)
+          .onChange((v:string)=>{ this.fixedClock=v; this.fixedDraft=[]; })
+      }.width('100%')
+      Text('每次时长（分钟）').fontSize(13).fontColor(this.ink)
+      Row({space:6}) {
+        ForEach([30,45,60,90,120],(v:number)=>{
+          Button(v.toString()).layoutWeight(1).backgroundColor(this.fixedDuration===v?this.green:'#5D7667')
+            .onClick(()=>{this.fixedDuration=v;this.fixedDraft=[];})
+        },(v:number):string=>v.toString())
+      }.width('100%')
+      Text('合计周数 · '+this.fixedWeeks).fontSize(13).fontColor(this.ink)
+      Row({space:6}) {
+        ForEach([1,4,8,16],(v:number)=>{
+          Button(v.toString()).layoutWeight(1).backgroundColor(this.fixedWeeks===v?this.green:'#5D7667')
+            .onClick(()=>{this.fixedWeeks=v;this.fixedDraft=[];})
+        },(v:number):string=>v.toString())
+      }.width('100%')
+      Row({space:6}) {
+        Button('填入测试示例').fontSize(12).backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(()=>{
+            this.fixedTitle='QA Weekly Course'; this.fixedDay=shiftDay(dayKey(new Date()),3);
+            this.fixedClock='08:00'; this.fixedDuration=60;this.fixedWeeks=4;this.fixedDraft=[];
+          })
+        Button('预览固定课程').fontSize(12).backgroundColor(this.green).enabled(!this.busy && this.fixedTitle.trim().length>0)
+          .onClick(()=>{this.makeFixedCourse();})
+      }
+      if (this.fixedDraft.length>0) {
+        ForEach(this.fixedDraft,(r:FixedCourseCandidate)=>{
+          Text(r.slot.day+' '+eventTime(r.slot.startMinute,r.slot.durationMinutes)+' · '+
+            (r.kind==='new'?'可写入':r.kind==='duplicate'?'相同课程已存在':'与原日程冲突'))
+            .fontSize(13).fontColor(r.kind==='conflict'?'#923E30':this.ink)
+        },(r:FixedCourseCandidate):string=>r.slot.day+':'+r.kind)
+        Button('确认创建').backgroundColor(this.green).enabled(!this.busy &&
+          this.fixedDraft.every(r=>r.kind!=='conflict') && this.fixedDraft.some(r=>r.kind==='new'))
+          .onClick(()=>{this.saveFixedCourse();})
+      }
+    }
+  }
+
   @Builder records() {
     if (this.tab === 2) {
       Row({space:8}) {
@@ -1496,7 +1593,7 @@ struct Index {
     this.editor()
     if (this.tab === 1) { this.deadlinePane(300) }
     if (this.tab === 1) { this.csvImport() }
-    if (this.tab === 2) { this.icsImport() }
+    if (this.tab === 2) { this.fixedCoursePane(); this.icsImport() }
     if (this.tab === 3 && this.searched) {
       this.evidenceList()
     } else {
