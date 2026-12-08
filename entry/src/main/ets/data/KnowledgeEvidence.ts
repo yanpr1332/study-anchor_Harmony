@@ -1,3 +1,4 @@
+import { isLatexFile, latexLineWithoutComment, localLatexReading } from './LatexKnowledge';
 import { normalizeFuzzy } from '../vendor/desktop/knowledge-search-text';
 import { transcriptEvidenceRange, transcriptCueHeader } from '../vendor/desktop/timed-transcript';
 import type { Item } from './WorkspaceModel';
@@ -12,6 +13,33 @@ export class EvidenceHit {
   label: string = '';
   cue: string = '';
   constructor(note: Item) { this.note = note; }
+}
+
+function latexSourceMatch(body:string, query:string): string {
+  if (!normalizeFuzzy(localLatexReading(body)).includes(query)) return '';
+  // Keep exact source. Start each window at a line boundary where possible,
+  // so an inline comment cannot become searchable by dropping its % marker.
+  for (let offset=0;offset<body.length;) {
+    let start = offset;
+    if (start > 0 && body.charAt(start-1)!=='\n') {
+      const lineStart = body.lastIndexOf('\n',start-1)+1;
+      if (start-lineStart<=60) start=lineStart;
+      else if (latexLineWithoutComment(body.slice(lineStart,start)).length<start-lineStart) {
+        const next=body.indexOf('\n',start);
+        if (next<0) break;
+        offset=next+1;
+        continue;
+      }
+    }
+    const end=Math.min(body.length,start+EXCERPT);
+    const crop=body.slice(start,end);
+    if (normalizeFuzzy(localLatexReading(crop)).includes(query)) {
+      return (start ? '…' : '')+crop+(end<body.length ? '…' : '');
+    }
+    if (end===body.length) break;
+    offset+=60;
+  }
+  return '';
 }
 
 function windowMatch(body: string, phrase: string, query: string): string {
@@ -56,7 +84,8 @@ export function findKnowledgeEvidence(notes: Item[], input: string): EvidenceHit
         break;
       }
     } else {
-      hit.excerpt = windowMatch(note.detail,phrase,query);
+      hit.excerpt = isLatexFile(note.sourceFile ?? '') ? latexSourceMatch(note.detail,query) :
+        windowMatch(note.detail,phrase,query);
     }
     if (hit.excerpt) hit.label = '正文匹配';
     else if (normalizeFuzzy(note.title).includes(query)) { hit.excerpt = note.title; hit.label = '标题匹配'; }
@@ -76,6 +105,10 @@ export function evidenceAnswer(hit: EvidenceHit): string {
 export function firstKnowledgeEvidence(note: Item): EvidenceHit {
   const hit=new EvidenceHit(note);
   let body=note.detail.trim();
+  if (isLatexFile(note.sourceFile ?? '')) {
+    const line=body.split(/\r?\n/).find(v=>localLatexReading(v).trim().length>0);
+    if (line) body=line.trim();
+  }
   if (/\.(?:srt|vtt)$/i.test(note.sourceFile ?? '')) {
     for (const segment of body.split(/\n\n+/)) {
       const timing=transcriptEvidenceRange(segment);
