@@ -1,5 +1,6 @@
 import { dayOffset, validCivilDay } from '../vendor/desktop/planning-model';
 import { Item, Workspace } from './WorkspaceModel';
+import { CalendarFocus, calendarFocusForDay } from './CalendarFocus';
 
 const weekdays: string[] = ['周一','周二','周三','周四','周五','周六','周日'];
 export class AgendaDay {
@@ -7,6 +8,7 @@ export class AgendaDay {
   weekday: string = '';
   events: Item[] = [];
   tasks: Item[] = [];
+  focus: CalendarFocus[] = [];
 }
 
 /** Week math uses the original desktop civil-date helpers, not instant arithmetic. */
@@ -24,6 +26,7 @@ export function weekAgenda(data: Workspace, selected: string): AgendaDay[] {
       .sort((a: Item,b: Item): number=>(a.eventStart??-1)-(b.eventStart??-1)||a.id-b.id);
     row.tasks=data.tasks.filter((task: Item): boolean=>task.date===day)
       .sort((a: Item,b: Item): number=>sortDue(a)-sortDue(b)||a.id-b.id);
+    row.focus=calendarFocusForDay(data,day);
     rows.push(row);
   }
   return rows;
@@ -40,6 +43,7 @@ export class MonthCell {
   day: string = '';
   events: number = 0;
   tasks: number = 0;
+  focus: number = 0;
 }
 
 export class MonthWeek {
@@ -83,6 +87,7 @@ export function monthAgenda(data: Workspace, anchor: string): MonthWeek[] {
         cell.day=month+'-'+cell.label.padStart(2,'0');
         cell.events=eventCounts.get(cell.day)??0;
         cell.tasks=taskCounts.get(cell.day)??0;
+        cell.focus=calendarFocusForDay(data,cell.day).length;
       }
       row.cells.push(cell);
     }
