@@ -22,6 +22,9 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
+      if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
+      if (name === './local-model') return load('vendor/desktop/local-model.ts');
+      if (name === './task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       if (name === '../vendor/desktop/fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
     });
@@ -414,7 +417,7 @@ test('preserves Canvas provenance in local study backup without accepting arbitr
 });
 
 async function plannerHarness(){
- return harness('data/LocalPlanner.ts',{'./planning-model':{},'./WorkspaceModel':{
+ return harness('data/LocalPlanner.ts',{'./WorkspaceModel':{
    Item:FakeBackupItem,Workspace:FakeBackupWorkspace,cloneWorkspace:x=>JSON.parse(JSON.stringify(x)),
    validDay:s=>/^2026-12-(?:08|09|10|11)$/.test(s),
    dayKey:d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),
