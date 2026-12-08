@@ -1,3 +1,4 @@
+import { taskIsActive } from './TaskBridge';
 import { Item, Workspace, dayKey, shiftDay, validDay, cloneWorkspace, newItem } from './WorkspaceModel';
 import { timesOverlap } from '../vendor/desktop/fixed-calendar-model';
 import type { BusySlot } from '../vendor/desktop/fixed-calendar-model';
@@ -26,7 +27,7 @@ function priority(task: Item): number {
 
 export function eligibleLocalPlan(data: Workspace): Item[] {
   const already = new Set<number>(data.events.map(event=>event.planTaskId ?? 0));
-  return data.tasks.filter(task=>!task.done && (!task.status || task.status === 'todo' || task.status === 'in_progress') && !already.has(task.id)).sort((a,b)=>
+  return data.tasks.filter(task=>taskIsActive(task) && !already.has(task.id)).sort((a,b)=>
     (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31') ||
     ((a.dueMinute ?? -1) < 0 ? 1440 : a.dueMinute)-((b.dueMinute ?? -1) < 0 ? 1440 : b.dueMinute) ||
     priority(a)-priority(b) || a.id-b.id);

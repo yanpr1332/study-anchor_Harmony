@@ -584,3 +584,53 @@ test('sequential modules require positive unlock evidence and re-check a module 
   await assert.rejects(s.modulePages(32,17),/模块已锁定/);
   assert.equal(c.calls.filter(url=>url.includes('/items')).length,1);
 });
+
+test('uses desktop task labels and validation, while status and priority survive a CSV round trip',async()=>{
+  const api=await harness('data/TaskBridge.ts',{});
+  const draft=api.taskInput('合成待办','多行备注','2026-12-08',1439,'high');
+  assert.equal(draft.priority,'high');
+  assert.equal(draft.dueMinute,1439);
+  assert.throws(()=>api.taskInput('合成','','',45,'high'));
+  assert.throws(()=>api.taskInput('合成','','',-1,'invalid'));
+  assert.equal(api.taskStatusLabel('in_progress'),'进行中');
+  assert.equal(api.taskPriorityLabel('high'),'高');
+  const task={id:1,title:draft.title,detail:draft.description,date:draft.date,dueMinute:draft.dueMinute,
+    priority:draft.priority,status:'todo',done:false,checks:0};
+  const ws={points:2};
+  api.setTaskStatus(ws,task,'deferred');
+  assert.equal(api.taskIsActive(task),false);
+  api.setTaskStatus(ws,task,'cancelled');
+  assert.equal(api.taskIsActive(task),false);
+  api.setTaskStatus(ws,task,'in_progress');
+  assert.equal(api.taskIsActive(task),true);
+  const round=api.readPortableTasks(api.makeTaskFile([task]).csv)[0];
+  assert.equal(round.priority,'high'); assert.equal(round.status,'in_progress');
+  assert.equal(round.dueMinute,1439);
+  api.setTaskStatus(ws,task,'completed');
+  assert.equal(ws.points,3);
+  api.setTaskStatus(ws,task,'todo'); api.setTaskStatus(ws,task,'completed');
+  assert.equal(ws.points,3);
+  const legacy={...task,done:true,status:'todo',checks:0,canvasKey:'synthetic-account:course:assignment'};
+  assert.equal(api.effectiveTaskStatus(legacy),'completed');
+  api.setTaskStatus(ws,legacy,'todo'); api.setTaskStatus(ws,legacy,'completed');
+  assert.equal(ws.points,3);
+  assert.equal(legacy.canvasKey,'synthetic-account:course:assignment');
+});
+
+test('paused and cancelled tasks are excluded from deadline notices and rule plans until reactivated',async()=>{
+  const deadline=await harness('data/DeadlineBridge.ts',{});
+  const planner=await harness('data/LocalPlanner.ts',{});
+  const rows=[
+    {id:1,title:'取消',date:'2026-12-08',dueMinute:900,status:'cancelled',done:false},
+    {id:2,title:'延期',date:'2026-12-08',dueMinute:900,status:'deferred',done:false},
+    {id:3,title:'进行中',date:'2026-12-08',dueMinute:900,status:'in_progress',done:false},
+    {id:4,title:'已完成',date:'2026-12-08',dueMinute:900,status:'completed',done:false}
+  ];
+  const data={tasks:rows,events:[]};
+  const now=new Date('2026-12-08T13:00:00').getTime();
+  assert.equal(deadline.pendingDeadlines(rows,now,'2026-12-08').map(r=>r.id).join(','),'3');
+  assert.equal(planner.eligibleLocalPlan(data).map(r=>r.id).join(','),'3');
+  rows[1].status='todo';
+  assert.equal(deadline.pendingDeadlines(rows,now,'2026-12-08').map(r=>r.id).join(','),'2,3');
+  assert.equal(planner.eligibleLocalPlan(data).map(r=>r.id).join(','),'2,3');
+});

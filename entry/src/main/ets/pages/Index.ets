@@ -10,7 +10,8 @@ import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, Canvas
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar, makeCalendarFile, CALENDAR_FILE_MAX_BYTES } from '../data/CalendarBridge';
 import { MAX_TASK_CSV_BYTES } from '../vendor/desktop/task-csv';
-import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask } from '../data/TaskBridge';
+import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV, makeTaskFile, samePortableTask, TASK_PRIORITY_CHOICES, TASK_STATUS_CHOICES, effectiveTaskStatus,
+  effectiveTaskPriority, taskPriorityLabel, taskStatusLabel, taskIsActive, setTaskStatus } from '../data/TaskBridge';
 import { EvidenceHit, findKnowledgeEvidence, evidenceAnswer, MAX_VISIBLE_HITS } from '../data/KnowledgeEvidence';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
@@ -32,6 +33,8 @@ struct Index {
   @State backupSummary: string = '';
   @State dueItems: DueItem[] = [];
   @State deadlineTime: string = '';
+  @State taskPriority: string = 'normal';
+  @State taskStatusDraft: string = 'todo';
   private checkedMinute: number = -1;
   @State knowledgeBatch: KnowledgeBatch | null = null;
   @State openNote: number = 0;
@@ -129,6 +132,8 @@ struct Index {
   }
 
   clearForm(): void {
+    this.taskPriority = 'normal';
+    this.taskStatusDraft = 'todo';
     this.title = '';
     this.deadlineTime = '';
     this.detail = '';
@@ -145,6 +150,7 @@ struct Index {
   }
 
   async saveEntry(): Promise<void> {
+    if (this.busy || !this.ready) return;
     const screen = this.tab;
     let title = this.title.trim();
     const detail = this.detail.trim();
@@ -158,17 +164,21 @@ struct Index {
       return;
     }
     let dueMinute = -1;
+    let taskDraft: PortableTask | null = null;
     if (screen === 1) {
       try { dueMinute = toDueMinute(detail,this.deadlineTime.trim()); }
       catch (error) { this.notice = error instanceof Error ? error.message : '无效的截止时间。'; return; }
-      try { title = taskInput(title,this.notes,detail).title; }
-      catch (_error) { this.notice = '待办的标题、备注或截止日期无效。'; return; }
+      try {
+        taskDraft = taskInput(title,this.notes,detail,dueMinute,this.taskPriority);
+        title = taskDraft.title;
+      } catch (_error) { this.notice = '待办的标题、备注、优先级或截止日期无效。'; return; }
     }
     if (screen === 4 && !detail) { this.notice = '请填写答案。'; return; }
     const next = cloneWorkspace(this.data);
     const rows = this.list(next,screen);
     if (this.edit === 0 && rows.length >= 300) { this.notice = '此类记录最多 300 条。'; return; }
     let item: Item | undefined = rows.find((row: Item): boolean => row.id === this.edit);
+    if (this.edit !== 0 && !item) { this.notice = '此记录已变化，请重新选择。'; return; }
     const date = screen === 1 ? detail : screen === 2 ? this.date : dayKey(new Date());
     if (!item) {
       item = newItem(next,title,screen === 1 ? this.notes.trim() : detail,date);
@@ -178,7 +188,16 @@ struct Index {
       item.detail = screen === 1 ? this.notes.trim() : detail;
       if (screen === 1 || screen === 2) item.date = date;
     }
-    if (screen === 1) item.dueMinute = dueMinute;
+    if (screen === 1 && taskDraft !== null) {
+      item.detail = taskDraft.description;
+      item.date = taskDraft.date;
+      item.dueMinute = taskDraft.dueMinute;
+      item.priority = taskDraft.priority;
+      try { setTaskStatus(next,item,this.taskStatusDraft); }
+      catch (_error) { this.notice = '待办状态无效。'; return; }
+      this.draftPlan = null;
+      this.planTasks = this.planTasks.filter((id:number):boolean => next.tasks.some(r=>r.id===id && taskIsActive(r)));
+    }
     if (await this.save(next,'已保存到本机')) this.clearForm();
   }
 
@@ -188,6 +207,10 @@ struct Index {
     this.detail = this.tab === 1 ? item.date : item.detail;
     this.notes = this.tab === 1 ? item.detail : '';
     this.deadlineTime = this.tab === 1 ? dueTimeLabel(item.dueMinute) : '';
+    if (this.tab === 1) {
+      this.taskPriority = effectiveTaskPriority(item);
+      this.taskStatusDraft = effectiveTaskStatus(item);
+    }
   }
 
   async pickFile(): Promise<void> {
@@ -537,20 +560,18 @@ struct Index {
     const minute = item.dueMinute ?? -1;
     const time = minute >= 0 ? Math.floor(minute/60).toString().padStart(2,'0') + ':' +
       (minute%60).toString().padStart(2,'0') : '';
-    return [time,item.priority ?? 'normal',item.status ?? 'todo'].filter((s: string): boolean => s !== '').join(' · ');
+    return [time,'优先级：' + taskPriorityLabel(effectiveTaskPriority(item)),taskStatusLabel(effectiveTaskStatus(item))].filter((s: string): boolean => s !== '').join(' · ');
   }
 
   async toggle(item: Item): Promise<void> {
     const next = cloneWorkspace(this.data);
     const row = next.tasks.find((r: Item): boolean => r.id === item.id);
     if (!row) return;
-    row.done = !row.done;
-    row.status = row.done ? 'completed' : 'todo';
-    if (row.done && row.checks === 0) {
-      row.checks = 1;
-      next.points += 1;
+    setTaskStatus(next,row,taskIsActive(row) ? 'completed' : 'todo');
+    if (await this.save(next,row.done ? '已完成' : '已恢复为待办')) {
+      this.draftPlan = null;
+      if (!taskIsActive(row)) this.planTasks = this.planTasks.filter((id:number):boolean => id!==row.id);
     }
-    await this.save(next,row.done ? '已完成' : '已恢复为待办');
   }
 
   async grade(item: Item, remembered: boolean): Promise<void> {
@@ -656,7 +677,7 @@ struct Index {
 
   @Builder row(item: Item) {
     Column({space:7}) {
-      Text((item.done ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
+      Text(((this.tab === 1 ? effectiveTaskStatus(item) === 'completed' : item.done) ? '✓  ' : '') + item.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink)
       if (this.tab !== 4 && item.detail) {
         Text(this.tab === 3 && this.openNote !== item.id ? item.detail.slice(0,280) : item.detail)
           .fontSize(14).fontColor('#375749')
@@ -672,7 +693,7 @@ struct Index {
       if (this.tab === 4 && this.reveal === item.id) { Text(item.detail).fontSize(16).fontColor(this.ink) }
       Row({space:8}) {
         if (this.tab === 1) {
-          Button(item.done ? '恢复待办' : '标为完成').fontSize(13).backgroundColor(this.green)
+          Button(taskIsActive(item) ? '标为完成' : '恢复待办').fontSize(13).backgroundColor(this.green)
             .enabled(!this.busy).onClick(() => { this.toggle(item); })
         }
         if (this.tab === 4 && this.reveal !== item.id) {
@@ -690,6 +711,25 @@ struct Index {
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor('#FFFFFF').borderRadius(12)
   }
 
+  @Builder taskWorkflowFields() {
+    Text('优先级').fontSize(13).fontColor(this.ink).fontWeight(FontWeight.Bold)
+    Row({space:6}) {
+      ForEach(TASK_PRIORITY_CHOICES,(choice: string) => {
+        Button(taskPriorityLabel(choice)).fontSize(12).layoutWeight(1)
+          .backgroundColor(choice === this.taskPriority ? this.green : '#5D7667')
+          .enabled(!this.busy).onClick(() => { this.taskPriority = choice; })
+      },(choice: string):string => choice)
+    }.width('100%')
+    Text('状态').fontSize(13).fontColor(this.ink).fontWeight(FontWeight.Bold)
+    Flex({wrap:FlexWrap.Wrap}) {
+      ForEach(TASK_STATUS_CHOICES,(choice: string) => {
+        Button(taskStatusLabel(choice)).fontSize(12).margin({right:4,bottom:4})
+          .backgroundColor(choice === this.taskStatusDraft ? this.green : '#5D7667')
+          .enabled(!this.busy).onClick(() => { this.taskStatusDraft = choice; })
+      },(choice: string):string => choice)
+    }.width('100%')
+  }
+
   @Builder editor() {
     Column({space:9}) {
       TextInput({placeholder: this.tab === 4 ? '问题' : '标题',text:this.title}).maxLength(80)
@@ -700,6 +740,7 @@ struct Index {
         TextInput({placeholder:'截止时间 HH:mm（可选）',text:this.deadlineTime}).maxLength(5)
           .onChange((s: string) => { this.deadlineTime = s; })
         TextInput({placeholder:'备注（可选）',text:this.notes}).maxLength(1400).onChange((s:string) => { this.notes = s; })
+        this.taskWorkflowFields()
       } else {
         TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(this.tab === 3 ? 40000 : 1400)
           .height(this.tab === 3 ? 95 : 66).onChange((s: string) => { this.detail = s; })
@@ -936,8 +977,8 @@ struct Index {
       if (this.data.tasks.some((r: Item): boolean => r.date === this.date)) {
         Text('当日截止待办').fontColor(this.ink).fontWeight(FontWeight.Bold)
         ForEach(this.data.tasks.filter((r: Item): boolean => r.date === this.date), (r: Item) => {
-          Text((r.done ? '✓ ' : '○ ') + r.title).fontColor(this.ink)
-        }, (r: Item): string => r.id.toString() + ':' + r.done.toString() + ':' + r.title)
+          Text(taskStatusLabel(effectiveTaskStatus(r)) + ' · ' + r.title).fontColor(this.ink)
+        }, (r: Item): string => r.id.toString() + ':' + effectiveTaskStatus(r) + ':' + r.title)
       }
     }
     if (this.tab === 3) {
@@ -964,7 +1005,7 @@ struct Index {
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
     ForEach(this.shown(), (item: Item) => {
       this.row(item)
-    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString())
+    }, (item: Item): string => item.id.toString() + ':' + item.title + ':' + item.detail + ':' + item.date + ':' + item.done.toString() + ':' + item.status + ':' + item.priority)
     }
   }
 
@@ -1059,10 +1100,10 @@ struct Index {
     Column({space:12}) {
       Text('今天的学习').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.ink)
       Text(dayKey(new Date())).fontColor('#375749')
-      Text('已完成待办 ' + this.data.tasks.filter((r: Item): boolean => r.done).length + ' / ' + this.data.tasks.length)
+      Text('已完成待办 ' + this.data.tasks.filter((r: Item): boolean => effectiveTaskStatus(r) === 'completed').length + ' / ' + this.data.tasks.length)
         .fontColor(this.ink).fontSize(18)
       if (this.data.tasks.length > 0) {
-        Progress({ value:this.data.tasks.filter((r: Item): boolean => r.done).length,
+        Progress({ value:this.data.tasks.filter((r: Item): boolean => effectiveTaskStatus(r) === 'completed').length,
           total:this.data.tasks.length, type:ProgressType.Linear }).width('100%').color(this.green)
       }
       Text('今天日程 ' + this.data.events.filter((r: Item): boolean => r.date === dayKey(new Date())).length + ' 项')

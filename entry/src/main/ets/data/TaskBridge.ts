@@ -1,6 +1,6 @@
 import { parseTaskCSV, exportTaskCSV, MAX_TASK_CSV_ROWS, TASK_CSV_HEADER } from '../vendor/desktop/task-csv';
-import type { Item } from './WorkspaceModel';
-import { parseCreateTask, type LocalTask, type LocalTaskProgress, type TaskPriority, type CreateTaskInput } from '../vendor/desktop/local-model';
+import type { Item, Workspace } from './WorkspaceModel';
+import { parseCreateTask, taskStatus, isActiveTask, TASK_STATUS_LABELS, type TaskStatus, type LocalTask, type LocalTaskProgress, type TaskPriority, type CreateTaskInput } from '../vendor/desktop/local-model';
 
 export class PortableTask {
   title: string = '';
@@ -11,12 +11,15 @@ export class PortableTask {
   status: string = 'todo';
 }
 
-export function taskInput(title: string, description: string, date: string): PortableTask {
-  const parsed = parseCreateTask({ title, description, dueDate: date || null });
+export function taskInput(title: string, description: string, date: string, minute: number = -1,
+  priority: string = 'normal'): PortableTask {
+  const parsed = parseCreateTask({ title, description, dueDate: date || null,
+    dueMinute: minute === -1 ? null : minute, priority: priority as TaskPriority });
   const task = new PortableTask();
   task.title = parsed.title;
   task.description = parsed.description;
   task.date = parsed.dueDate || '';
+  task.dueMinute = parsed.dueMinute ?? -1;
   task.priority = parsed.priority;
   return task;
 }
@@ -64,11 +67,12 @@ export function makeTaskFile(tasks: readonly Item[]): TaskFile {
       priority: (task.priority ?? 'normal') as TaskPriority
     };
     const draft = validExportTask(input);
-    const progress = exportProgress(task.status);
+    const status = effectiveTaskStatus(task);
+    const progress = exportProgress(status);
     const row: LocalTask = {
       id: '', title: draft.title, description: draft.description, dueDate: draft.dueDate,
       dueMinute: draft.dueMinute ?? undefined, priority: draft.priority,
-      completed: task.done || task.status === 'completed', localProgress: progress,
+      completed: status === 'completed', localProgress: progress,
       createdAt: '', updatedAt: '', source: null, visible: true, hiddenAt: null, retentionExpiresAt: null
     };
     rows.push(row);
@@ -88,5 +92,42 @@ function validExportTask(input: CreateTaskInput): ReturnType<typeof parseCreateT
 export function samePortableTask(row: Item, task: PortableTask): boolean {
   return row.title === task.title && row.date === task.date && row.detail === task.description &&
     (row.dueMinute ?? -1) === task.dueMinute && (row.priority ?? 'normal') === task.priority &&
-    (row.done ? 'completed' : (row.status || 'todo')) === task.status && !row.canvasKey;
+    effectiveTaskStatus(row) === task.status && !row.canvasKey;
+}
+
+export const TASK_PRIORITY_CHOICES: string[] = ['low','normal','high'];
+export const TASK_STATUS_CHOICES: string[] = ['todo','in_progress','deferred','cancelled','completed'];
+
+export function effectiveTaskStatus(row: Item): TaskStatus {
+  const progress = row.status === 'in_progress' || row.status === 'deferred' || row.status === 'cancelled' ?
+    row.status : undefined;
+  return taskStatus({completed:row.done || row.status === 'completed',localProgress:progress});
+}
+
+export function taskStatusLabel(status: string): string {
+  return TASK_STATUS_CHOICES.includes(status) ? TASK_STATUS_LABELS[status as TaskStatus] : TASK_STATUS_LABELS.todo;
+}
+
+export function effectiveTaskPriority(row: Item): string {
+  return TASK_PRIORITY_CHOICES.includes(row.priority) ? row.priority : 'normal';
+}
+
+export function taskPriorityLabel(priority: string): string {
+  return priority === 'high' ? '高' : priority === 'low' ? '低' : '普通';
+}
+
+export function taskIsActive(row: Item): boolean {
+  const status = effectiveTaskStatus(row);
+  const progress = status === 'in_progress' || status === 'deferred' || status === 'cancelled' ? status : undefined;
+  return isActiveTask({visible:true,completed:status==='completed',localProgress:progress});
+}
+
+export function setTaskStatus(data: Workspace, row: Item, status: string): void {
+  if (!TASK_STATUS_CHOICES.includes(status)) throw Error('待办状态无效。');
+  const wasCompleted = effectiveTaskStatus(row) === 'completed';
+  const previouslyCompleted = wasCompleted || (row.checks ?? 0) > 0;
+  row.done = status === 'completed';
+  row.status = status;
+  if (previouslyCompleted || row.done) row.checks = 1; // legacy and import rows never earn a second point
+  if (row.done && !previouslyCompleted) data.points += 1;
 }

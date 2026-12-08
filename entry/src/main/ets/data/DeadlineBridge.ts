@@ -1,5 +1,6 @@
 import { personalDeadlineInstant, TASK_REMINDER_MINUTES } from '../vendor/desktop/task-reminder-model';
 import { validCivilDay } from '../vendor/desktop/planning-model';
+import { taskIsActive } from './TaskBridge';
 import type { Item } from './WorkspaceModel';
 
 export class DueItem {
@@ -28,7 +29,7 @@ export function dueTimeLabel(minute: number): string {
 export function pendingDeadlines(tasks: Item[], now: number, today: string): DueItem[] {
   const items: DueItem[] = [];
   for (const task of tasks) {
-    if (task.done || !validCivilDay(task.date)) continue;
+    if (!taskIsActive(task) || !validCivilDay(task.date)) continue;
     const time = dueTimeLabel(task.dueMinute);
     const instant = time ? personalDeadlineInstant(task.date,task.dueMinute) : null;
     if (time && instant === null) continue; // Don't silently guess on a DST gap.
