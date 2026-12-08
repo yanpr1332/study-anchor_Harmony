@@ -82,3 +82,7 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 ## 0.11.0 多文件知识导入
 
 系统选择器一次显式选择不超过 8 个 MD/TXT/SRT/VTT，每份 512 KiB、正文 40000 字符，整批至多 240000 字符。逐项预览，完全相同的正文保留已入库来源；不合规、正文超限或容量不足拒绝整批。确认后单次写入本机，保留各自文件名和字幕时间码。可以选取自行解压的 Notion Markdown，不读取 ZIP、子目录、附件或在线 Notion 数据。
+
+## 0.12.0 Canvas 课程页面知识候选
+
+通过 [Canvas Pages API](https://developerdocs.instructure.com/services/canvas/resources/pages) 只列出用户所选课程中的已发布且未标记锁定的页面。用户再点选一页读正文，复用桌面 HTML 纯文本提取，不渲染 HTML、图片或附件，也不执行页面内链接。确认后才把纯文本和同源页面标识保存到本机；旧版本不会被覆盖。不等同于 Canvas Modules、附件或真实账号验收。

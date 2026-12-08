@@ -61,6 +61,7 @@ export function findKnowledgeEvidence(notes: Item[], input: string): EvidenceHit
     if (hit.excerpt) hit.label = '正文匹配';
     else if (normalizeFuzzy(note.title).includes(query)) { hit.excerpt = note.title; hit.label = '标题匹配'; }
     else if (normalizeFuzzy(note.sourceFile ?? '').includes(query)) { hit.excerpt = note.sourceFile; hit.label = '文件名匹配'; }
+    else if (normalizeFuzzy(note.sourceWeb ?? '').includes(query)) { hit.excerpt = note.sourceWeb; hit.label = '来源匹配'; }
     else continue;
     results.push(hit);
   }
@@ -68,6 +69,6 @@ export function findKnowledgeEvidence(notes: Item[], input: string): EvidenceHit
 }
 
 export function evidenceAnswer(hit: EvidenceHit): string {
-  const source = hit.note.sourceFile || '本机笔记：' + hit.note.title;
+  const source = hit.note.sourceFile || hit.note.sourceWeb || '本机笔记：' + hit.note.title;
   return hit.excerpt + '\n\n来源：' + source + (hit.cue ? '\n' + hit.cue : '');
 }

@@ -374,3 +374,40 @@ test('document picker multi-select closes every read and never returns a partial
  await assert.rejects(api.selectTexts({},['.md','.txt'],8),/bad.txt.*整批未导入/);
  assert.deepEqual(completed,['one.md','two.txt','one.md']);
 });
+
+test('only fetches listed, published Canvas course pages by numeric id; strips markup to inert text',async()=>{
+  const c=await canvas([[200,{id:8}],[200,[{id:32,name:'English'},{id:33,name:'Art'}]],
+    [200,[{page_id:7,title:'Agenda',published:true,html_url:'https://outside.example/ignore'},
+      {page_id:8,title:'Draft',published:false},{page_id:9,title:'Locked',published:true,locked_for_user:true}]],
+    [200,{page_id:7,title:'Agenda',published:true,body:'<h2>Exam &amp; Study</h2><script>evil</script><img src="https://outside.example/pixel"><p>Chapter 2</p>'}]]);
+  const s=new c.api.CanvasReadSession('synthetic-only');await s.courses();
+  assert.equal((await s.pages(32)).map(x=>x.id).join(','),'7');
+  await assert.rejects(s.readPage(33,7),/请先/);
+  await assert.rejects(s.readPage(32,8),/请先/);
+  const note=await s.readPage(32,7);
+  assert.equal(note.text,'Exam & Study Chapter 2');
+  assert.equal(note.source,'https://oc.sjtu.edu.cn/api/v1/courses/32/pages/page_id:7');
+  assert.equal(c.calls.length,4);
+  assert.ok(c.calls.every(x=>x.startsWith('https://oc.sjtu.edu.cn/api/v1/')));
+});
+test('rejects changed Canvas identity, unpublished detail and a redirected content request',async()=>{
+  for (const response of [
+    [200,{page_id:8,title:'Wrong',published:true,body:'<p>Not selected</p>'}],
+    [200,{page_id:7,title:'Draft',published:false,body:'<p>Not published</p>'}],
+    [302,{location:'https://outside.example/not-allowed'}]
+  ]) {
+    const c=await canvas([[200,{id:8}],[200,[{id:32,name:'English'}]],[200,[{page_id:7,title:'Page',published:true}]],response]);
+    const s=new c.api.CanvasReadSession('synthetic-only');await s.courses();await s.pages(32);
+    await assert.rejects(s.readPage(32,7),/未导入|未跟随跳转/);
+    assert.equal(c.calls.length,4);
+  }
+});
+
+test('preserves Canvas provenance in local study backup without accepting arbitrary external links',async()=>{
+ const api=await backupHarness();
+ const src='https://oc.sjtu.edu.cn/api/v1/courses/32/pages/page_id:7';
+ const backup={...studyFixture,notes:[{title:'Canvas passage',detail:'Read and learn',date:'2026-12-08',sourceWeb:src}]};
+ const restored=api.readStudyBackup(JSON.stringify(backup));
+ assert.equal(restored.notes[0].sourceWeb,src);
+ assert.throws(()=>api.readStudyBackup(JSON.stringify({...backup,notes:[{...backup.notes[0],sourceWeb:'https://unknown.example/x'}]})),/未导入/);
+});

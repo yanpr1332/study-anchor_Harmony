@@ -5,7 +5,7 @@ import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/De
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
 import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
-import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
+import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
 import { deviceTimeZone, ianaParts } from '../vendor/desktop/ics-timezone';
 import { readCalendar, eventTime, sampleCalendar } from '../data/CalendarBridge';
 import { PortableTask, taskInput, readPortableTasks, exampleTaskCSV } from '../data/TaskBridge';
@@ -38,6 +38,9 @@ struct Index {
   @State canvasToken: string = '';
   @State courses: CourseChoice[] = [];
   @State canvasDraft: CanvasPreview[] = [];
+  @State canvasPages: CanvasPageChoice[] = [];
+  @State canvasKnowledge: CanvasKnowledge | null = null;
+  @State canvasCourseId: number = 0;
   @State canvasConnected: boolean = false;
   @State courseName: string = '';
   private canvasSession?: CanvasReadSession;
@@ -255,6 +258,9 @@ struct Index {
     this.canvasToken = '';
     this.courses = [];
     this.canvasDraft = [];
+    this.canvasPages = [];
+    this.canvasKnowledge = null;
+    this.canvasCourseId = 0;
     this.courseName = '';
   }
 
@@ -281,6 +287,9 @@ struct Index {
     this.busy = true;
     this.canvasDraft = [];
     this.courseName = course.name;
+    this.canvasCourseId = course.id;
+    this.canvasPages = [];
+    this.canvasKnowledge = null;
     try {
       this.canvasDraft = await session.assignments(course.id);
       this.notice = '预览 ' + this.canvasDraft.length + ' 个作业，尚未写入待办。';
@@ -288,6 +297,53 @@ struct Index {
       this.resetCanvas();
       this.notice = error instanceof Error ? error.message : 'Canvas 读取失败。';
     } finally { this.busy = false; }
+  }
+
+  async listCanvasPages(course: CourseChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy) return;
+    this.busy = true;
+    this.canvasCourseId = course.id;
+    this.courseName = course.name;
+    this.canvasPages = [];
+    this.canvasKnowledge = null;
+    this.canvasDraft = [];
+    try {
+      this.canvasPages = await session.pages(this.canvasCourseId);
+      this.notice = '读取 ' + this.canvasPages.length + ' 个已发布页面。请选择一页查看正文。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '读取失败。'; }
+    finally { this.busy = false; }
+  }
+
+  async previewCanvasPage(page: CanvasPageChoice): Promise<void> {
+    const session = this.canvasSession;
+    if (!session || this.busy || this.canvasCourseId < 1) return;
+    this.busy = true;
+    this.canvasKnowledge = null;
+    try {
+      this.canvasKnowledge = await session.readPage(this.canvasCourseId,page.id);
+      this.notice = '只预览纯文本；不会加载图片、附件或打开页面内链接。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '页面未读取，未导入。'; }
+    finally { this.busy = false; }
+  }
+
+  async saveCanvasPage(): Promise<void> {
+    const draft = this.canvasKnowledge;
+    if (!draft || this.busy) return;
+    if (this.data.notes.some((note:Item):boolean => note.sourceWeb === draft.source && note.detail === draft.text)) {
+      this.notice = '相同页面正文已入库，未重复保存。';
+      return;
+    }
+    if (this.data.notes.length >= 300 ||
+        this.data.notes.reduce((sum:number,note:Item):number => sum+note.detail.length,0)+draft.text.length > 750000) {
+      this.notice = '本机知识库空间不足，未导入。';
+      return;
+    }
+    const next = cloneWorkspace(this.data);
+    const note = newItem(next,draft.title,draft.text,dayKey(new Date()));
+    note.sourceWeb = draft.source;
+    next.notes.unshift(note);
+    if (await this.save(next,'已保存纯文本及来源，旧版本未覆盖。')) this.canvasKnowledge = null;
   }
 
   async saveCanvas(): Promise<void> {
@@ -522,6 +578,7 @@ struct Index {
           .fontSize(14).fontColor('#375749')
       }
       if (this.tab === 3 && item.sourceFile) { Text('原文件：' + item.sourceFile).fontSize(12).fontColor('#375749') }
+      if (this.tab === 3 && item.sourceWeb) { Text('课程来源：' + item.sourceWeb).fontSize(12).fontColor('#375749') }
       if (this.tab === 2 && (item.eventStart ?? -1) >= 0) {
         Text(eventTime(item.eventStart,item.eventDuration)).fontSize(14).fontColor(this.ink)
         if (item.eventLocation) { Text(item.eventLocation).fontSize(13).fontColor('#375749') }
@@ -618,9 +675,28 @@ struct Index {
         Button('确认导入 ' + this.canvasDraft.length + ' 项作业').backgroundColor(this.green).enabled(!this.busy)
           .onClick(() => { this.saveCanvas(); })
       }
-      Text('选择一门课读取其作业').fontColor(this.ink)
+      if (this.canvasKnowledge !== null) {
+        Text(this.canvasKnowledge.title).fontWeight(FontWeight.Bold).fontColor(this.ink)
+        Text(this.canvasKnowledge.source).fontSize(12).fontColor('#375749')
+        Text(this.canvasKnowledge.text).fontSize(13).fontColor(this.ink)
+        Row({space:8}) {
+          Button('确认存入本机知识').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.saveCanvasPage(); })
+          Button('取消预览').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.canvasKnowledge = null; })
+        }
+      }
+      ForEach(this.canvasPages,(page: CanvasPageChoice) => {
+        Button(page.title).width('100%').backgroundColor('#5D7667').enabled(!this.busy)
+          .onClick(() => { this.previewCanvasPage(page); })
+      },(page:CanvasPageChoice):string => page.id.toString())
+      Text('选择课程和要读取的内容').fontColor(this.ink)
       ForEach(this.courses,(c:CourseChoice) => {
-        Button(c.name).width('100%').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.selectCourse(c); })
+        Column({space:6}) {
+          Text(c.name).fontSize(14).fontColor(this.ink)
+          Row({space:8}) {
+            Button('读取作业').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.selectCourse(c); })
+            Button('读取已发布页面').backgroundColor('#5D7667').enabled(!this.busy).onClick(() => { this.listCanvasPages(c); })
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%')
       },(c:CourseChoice):string => c.id.toString())
     }
   }
@@ -723,7 +799,7 @@ struct Index {
     ForEach(this.knowledgeHits.slice(0,MAX_VISIBLE_HITS), (hit: EvidenceHit) => {
       Column({space:8}) {
         Text(hit.note.title).fontWeight(FontWeight.Bold).fontColor(this.ink)
-        Text(hit.label + ' · ' + (hit.note.sourceFile || '本机笔记')).fontSize(12).fontColor('#375749')
+        Text(hit.label + ' · ' + (hit.note.sourceFile || hit.note.sourceWeb || '本机笔记')).fontSize(12).fontColor('#375749')
         if (hit.cue) { Text(hit.cue).fontSize(13).fontColor(this.ink) }
         Text(hit.excerpt).fontSize(14).fontColor(this.ink)
         Row({space:8}) {
