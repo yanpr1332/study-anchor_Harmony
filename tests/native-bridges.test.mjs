@@ -9,11 +9,14 @@ async function harness(path, mocks) {
   const context = vm.createContext({Uint8Array, ArrayBuffer});
   const modules = new Map();
   async function load(path) {
-    if (modules.has(path)) return modules.get(path);
-    const source = await readFile(new URL(path,base),'utf8');
-    const mod = new vm.SourceTextModule(stripTypeScriptTypes(source),{identifier:path,context});
-    modules.set(path,mod);
-    await mod.link((name,parent) => {
+    if (!modules.has(path)) {
+      modules.set(path,readFile(new URL(path,base),'utf8').then(source =>
+        new vm.SourceTextModule(stripTypeScriptTypes(source),{identifier:path,context})));
+    }
+    return modules.get(path);
+  }
+  const module = await load(path);
+  await module.link((name,parent) => {
       if (name in mocks) return new vm.SyntheticModule(Object.keys(mocks[name]),function () {
         for (const [key,value] of Object.entries(mocks[name])) this.setExport(key,value);
       },{context});
@@ -25,14 +28,13 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
       if (name === './planning-model') return load('vendor/desktop/planning-model.ts');
+      if (name === '../vendor/desktop/local-model') return load('vendor/desktop/local-model.ts');
+      if (name === '../vendor/desktop/planning-model') return load('vendor/desktop/planning-model.ts');
       if (name === './local-model') return load('vendor/desktop/local-model.ts');
       if (name === './task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       if (name === '../vendor/desktop/fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
-    });
-    return mod;
-  }
-  const module = await load(path);
+  });
   await module.evaluate();
   return module.namespace;
 }

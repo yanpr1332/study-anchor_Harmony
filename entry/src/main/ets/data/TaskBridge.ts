@@ -1,6 +1,6 @@
 import { parseTaskCSV, exportTaskCSV, MAX_TASK_CSV_ROWS, TASK_CSV_HEADER } from '../vendor/desktop/task-csv';
-import { Item } from './WorkspaceModel';
-import { parseCreateTask, LocalTask, LocalTaskProgress, TaskPriority } from '../vendor/desktop/local-model';
+import type { Item } from './WorkspaceModel';
+import { parseCreateTask, LocalTask, LocalTaskProgress, TaskPriority, CreateTaskInput } from '../vendor/desktop/local-model';
 
 export class PortableTask {
   title: string = '';
@@ -55,11 +55,12 @@ export function makeTaskFile(tasks: readonly Item[]): TaskFile {
   for (const task of tasks) {
     if (task.canvasKey) continue;
     if (rows.length >= MAX_TASK_CSV_ROWS) throw Error('导出上限为 200 条个人任务，未生成部分文件。');
-    const draft = parseCreateTask({
+    const input = {
       title: task.title, description: task.detail, dueDate: task.date || null,
       dueMinute: (task.dueMinute ?? -1) === -1 ? null : task.dueMinute,
       priority: (task.priority ?? 'normal') as TaskPriority
-    });
+    };
+    const draft = validExportTask(input);
     const progress = exportProgress(task.status);
     const row: LocalTask = {
       id: '', title: draft.title, description: draft.description, dueDate: draft.dueDate,
@@ -74,4 +75,9 @@ export function makeTaskFile(tasks: readonly Item[]): TaskFile {
   // Apply the importer too: no export that a desktop template reader would reject.
   parseTaskCSV(file.csv);
   return { csv: file.csv, count: file.count, excluded: tasks.length - file.count };
+}
+
+function validExportTask(input: CreateTaskInput): ReturnType<typeof parseCreateTask> {
+  try { return parseCreateTask(input); }
+  catch { throw Error('存在无效的待办字段，未生成部分文件。'); }
 }
