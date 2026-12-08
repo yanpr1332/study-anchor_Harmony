@@ -13,8 +13,8 @@
 
 参见 [迁移对照与上游来源](docs/MIGRATION.md)。演示不等同于桌面 P0 或鸿蒙真机发布。
 
-## 真实数据源（0.4.0 候选）
+## 真实数据源（0.4.0）
 
 - 待办和日历：用系统文件选择器选 CSV 或 ICS，复用桌面解析器。知识：选 UTF-8 的 MD/TXT，预览并确认后保存完整原文。文件权限只限本次所选文件，不扫描目录、不上传。
 - Canvas：本版只接上海交大 HTTPS 官方域名。只有学校允许并由本人获取令牌时，才在应用内的密码框填入，选择本人课程、预览作业，再确认新增本机待办。不要把 Token 发到聊天、GitHub 或日志。退出 Canvas 页或主动断开会清除会话。现有待办不会被覆盖或删除。
-- `node --experimental-vm-modules --test tests/native-bridges.test.mjs`（Node 22.13+）：离线边界测试，使用模拟的系统 API 和合成响应。测试不代表真机/模拟器已跑过此候选，也不代表学校已授权。
+- `node --experimental-vm-modules --test tests/native-bridges.test.mjs`（Node 22.13+）：离线边界测试，使用模拟的系统 API 和合成响应。Mate 90 Pro 模拟器已实测从系统选择实际 Markdown 文件、预览、确认入库；Canvas 仅做离线协议测试和入口验收，未连接已授权的真实账号。

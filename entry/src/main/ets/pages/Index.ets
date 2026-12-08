@@ -258,9 +258,9 @@ struct Index {
         if (next.tasks.some((row: Item): boolean => row.canvasKey === a.sourceKey)) continue;
         const row = newItem(next,a.title,'Canvas · ' + this.courseName,'');
         if (a.dueAt) {
-          const [y,m,d,h,min] = ianaParts(new Date(a.dueAt),deviceTimeZone());
-          row.date = y.toString().padStart(4,'0') + '-' + m.toString().padStart(2,'0') + '-' + d.toString().padStart(2,'0');
-          row.dueMinute = h*60 + min;
+          const parts = ianaParts(new Date(a.dueAt),deviceTimeZone());
+          row.date = parts[0].toString().padStart(4,'0') + '-' + parts[1].toString().padStart(2,'0') + '-' + parts[2].toString().padStart(2,'0');
+          row.dueMinute = parts[3]*60 + parts[4];
         }
         row.canvasKey = a.sourceKey;
         next.tasks.push(row);
