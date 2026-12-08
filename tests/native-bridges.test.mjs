@@ -47,6 +47,7 @@ async function harness(path, mocks) {
       if (name === './WorkspaceModel') return load('data/WorkspaceModel.ts');
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
       if (name === './CanvasCalendar') return load('data/CanvasCalendar.ts');
+      if (name === './FixedCourse') return load('data/FixedCourse.ts');
       if (name === './CalendarBridge') return load('data/CalendarBridge.ts');
       if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
@@ -1249,4 +1250,37 @@ test('LaTeX selection rejects unreadable, command-only or oversized inputs witho
   }
   assert.throws(()=>k.prepareKnowledge('file.tex.exe','.tex','Plain'),/类型/);
   assert.equal(k.prepareKnowledge('Plain.txt','.txt','Exact  text.').body,'Exact  text.');
+});
+
+
+test('fixed course uses desktop weekly dates and only writes the confirmed local occurrences',async()=>{
+ const a=await harness('data/FixedCourse.ts',{}), m=await harness('data/WorkspaceModel.ts',{});
+ const w=new m.Workspace(), input=new a.FixedCourseInput();
+ input.title='Synthetic weekly'; input.day='2026-12-11';input.clock='08:30';input.duration=45;input.weeks=4;
+ const plan=a.previewFixedCourse(w,input,'2026-12-08');
+ assert.deepEqual(Array.from(plan,x=>x.slot.day),['2026-12-11','2026-12-18','2026-12-25','2027-01-01']);
+ assert.throws(()=>a.applyFixedCourse(w,input,'2026-12-08',plan,false),/确认/);
+ const saved=a.applyFixedCourse(w,input,'2026-12-08',plan,true);
+ assert.equal(saved.events.length,4);assert.equal(w.events.length,0);
+ assert.ok(saved.events.every(r=>r.eventStart===510&&r.eventDuration===45&&r.fixedSeriesId===1&&!r.eventUid));
+ const repeat=a.previewFixedCourse(saved,input,'2026-12-08');
+ assert.ok(repeat.every(e=>e.kind==='duplicate'));
+ assert.throws(()=>a.applyFixedCourse(saved,input,'2026-12-08',repeat,true),/已存在/);
+});
+
+test('fixed course refuses stale or conflicting previews, invalid spans and past dates without overwriting other sources',async()=>{
+ const a=await harness('data/FixedCourse.ts',{}),m=await harness('data/WorkspaceModel.ts',{});
+ const w=new m.Workspace(),input=new a.FixedCourseInput();
+ input.title='Test local';input.day='2026-12-11';
+ const initial=a.previewFixedCourse(w,input,'2026-12-08');
+ const past=m.newItem(w,'Imported calendar','','2026-12-18');
+ past.eventStart=480;past.eventDuration=30;past.eventUid='ics:keep';w.events.push(past);
+ assert.throws(()=>a.applyFixedCourse(w,input,'2026-12-08',initial,true),/重新预览/);
+ const conflicts=a.previewFixedCourse(w,input,'2026-12-08');
+ assert.equal(conflicts[1].kind,'conflict');
+ assert.throws(()=>a.applyFixedCourse(w,input,'2026-12-08',conflicts,true),/冲突/);
+ assert.equal(w.events.length,1);assert.equal(w.events[0].eventUid,'ics:keep');
+ for(const changes of [{clock:'25:00'},{clock:'23:45'},{weeks:17},{day:'2026-12-07'}]){
+   assert.throws(()=>a.previewFixedCourse(w,Object.assign(new a.FixedCourseInput(),input,changes),'2026-12-08'));
+ }
 });
