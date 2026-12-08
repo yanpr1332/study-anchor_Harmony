@@ -48,6 +48,8 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/task-csv') return load('vendor/desktop/task-csv.ts');
       if (name === './CanvasCalendar') return load('data/CanvasCalendar.ts');
       if (name === './FixedCourse') return load('data/FixedCourse.ts');
+      if (name === './CalendarFocus') return load('data/CalendarFocus.ts');
+      if (name === './FocusBridge') return load('data/FocusBridge.ts');
       if (name === './CalendarBridge') return load('data/CalendarBridge.ts');
       if (name === './CalendarImportPlan') return load('data/CalendarImportPlan.ts');
       if (name === '../vendor/desktop/ics-calendar') return load('vendor/desktop/ics-calendar.ts');
