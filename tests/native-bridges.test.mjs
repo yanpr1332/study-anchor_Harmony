@@ -19,6 +19,7 @@ async function harness(path, mocks) {
       },{context});
       if (name === '../vendor/desktop/canvas-model') return load('vendor/desktop/canvas-model.ts');
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
+      if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
     });
     return mod;
@@ -247,4 +248,31 @@ test('rejects incompatible version and malformed rows; a capacity failure leaves
  assert.throws(()=>api.mergeStudyBackup(data,draft),/容量不足/);
  assert.equal(data.tasks.length,300);
  assert.equal(data.notes.length,0);
+});
+
+async function reminderHarness(){
+  return harness('data/DeadlineBridge.ts',{'../vendor/desktop/planning-model':{
+    validCivilDay: day=>/^2026-12-(?:07|08|09|10)$/.test(day)
+  }});
+}
+test('uses precise local deadlines, excludes completed tasks and never guesses an invalid minute',async()=>{
+ const api=await reminderHarness();
+ assert.equal(api.toDueMinute('2026-12-08','00:05'),5);
+ assert.equal(api.dueTimeLabel(5),'00:05');
+ assert.equal(api.toDueMinute('2026-12-08',''),-1);
+ assert.throws(()=>api.toDueMinute('2026-12-08','24:00'),/HH:mm/);
+ assert.throws(()=>api.toDueMinute('','13:05'),/日期/);
+ const now=new Date('2026-12-08T12:00:00').getTime();
+ const different=[
+   {id:1,title:'soon',date:'2026-12-08',dueMinute:730},
+   {id:2,title:'past',date:'2026-12-08',dueMinute:500},
+   {id:3,title:'completed',date:'2026-12-08',dueMinute:500,done:true},
+   {id:4,title:'untimed',date:'2026-12-08',dueMinute:-1},
+   {id:5,title:'later',date:'2026-12-10',dueMinute:120},
+   {id:6,title:'now',date:'2026-12-08',dueMinute:720}
+ ];
+ const due=api.pendingDeadlines(different,now,'2026-12-08');
+ assert.equal(due.map(x=>x.id).join(','),'2,6,1,4');
+ assert.match(due[2].label,/15 分钟/);
+ assert.match(due[3].label,/未设时间/);
 });

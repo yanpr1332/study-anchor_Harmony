@@ -65,3 +65,8 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 鸿蒙工作台可通过系统保存对话框导出未加密的 JSON 学习数据；恢复先显示各类记录数，再由用户确认合并。已有项保留，备份与现有记录 ID 独立；容量不足、格式错误和未知版本均拒绝整批写入。支持待办、日历、笔记和复习卡（含现有截止日期、事件时段、笔记来源名和复习进度），不含账号令牌、积分、专注历史、附件或 SQLite 原件。备份不超过 4 MiB。不要把私有备份上传至公开位置。
 
 桌面 [local-backup.ts](https://github.com/yanpr1332/study-anchor/blob/43ecdcf66c3ef2581170a16e6e92ade71cdad242/src/main/local-backup.ts) 使用 Node SQLite 在线备份和多库校验清单，不能直接运行于鸿蒙；本版是鸿蒙学习数据交换格式，不读取桌面 SQLite 快照。
+
+## 0.8.0 截止提醒
+
+- 鸿蒙待办可填本地时间 HH:mm，重用桌面原始 `task-reminder-model.ts` 的本地截止校验和 15/30/60 分钟、24 小时阈值。工作台及待办列表显示逾期和接近截止的未完成记录，无时间的任务只按日期提醒。
+- 这是应用内提示，不是系统通知，也不在应用关闭时送达。按[华为代理提醒开发指南](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/agent-powered-reminder/)，后台代理提醒需要应用能力审批、对应签名配置及通知授权；当前模拟器演示包未申请也未验证，不冒充后台提醒。

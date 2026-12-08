@@ -1,6 +1,7 @@
 import { knowledgeTranscript } from '../data/TranscriptBridge';
 import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudyBackup } from '../data/StudyBackup';
 import { saveBackupFile } from '../data/BackupFile';
+import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { common } from '@kit.AbilityKit';
 import { SelectedText, selectText } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice } from '../data/CanvasBridge';
@@ -25,6 +26,9 @@ struct Index {
   @State icsDraft: PortableEvent[] = [];
   @State backupDraft: StudyBackup | null = null;
   @State backupSummary: string = '';
+  @State dueItems: DueItem[] = [];
+  @State deadlineTime: string = '';
+  private checkedMinute: number = -1;
   @State pickedKnowledge: SelectedText | null = null;
   @State openNote: number = 0;
   @State canvasToken: string = '';
@@ -81,6 +85,7 @@ struct Index {
     try {
       await this.store.save(next);
       this.data = next;
+      this.refreshDeadlines(Date.now());
       this.notice = message;
       return true;
     } catch (_error) {
@@ -105,6 +110,7 @@ struct Index {
 
   clearForm(): void {
     this.title = '';
+    this.deadlineTime = '';
     this.detail = '';
     this.notes = '';
     this.edit = 0;
@@ -131,7 +137,10 @@ struct Index {
       this.notice = '请输入有效日期：YYYY-MM-DD。';
       return;
     }
+    let dueMinute = -1;
     if (screen === 1) {
+      try { dueMinute = toDueMinute(detail,this.deadlineTime.trim()); }
+      catch (error) { this.notice = error instanceof Error ? error.message : '无效的截止时间。'; return; }
       try { title = taskInput(title,this.notes,detail).title; }
       catch (_error) { this.notice = '待办的标题、备注或截止日期无效。'; return; }
     }
@@ -149,6 +158,7 @@ struct Index {
       item.detail = screen === 1 ? this.notes.trim() : detail;
       if (screen === 1 || screen === 2) item.date = date;
     }
+    if (screen === 1) item.dueMinute = dueMinute;
     if (await this.save(next,'已保存到本机')) this.clearForm();
   }
 
@@ -157,6 +167,7 @@ struct Index {
     this.title = item.title;
     this.detail = this.tab === 1 ? item.date : item.detail;
     this.notes = this.tab === 1 ? item.detail : '';
+    this.deadlineTime = this.tab === 1 ? dueTimeLabel(item.dueMinute) : '';
   }
 
   async pickFile(): Promise<void> {
@@ -440,8 +451,15 @@ struct Index {
     if (await this.save(next,'专注已开始')) this.tick();
   }
 
+  refreshDeadlines(now: number): void {
+    this.checkedMinute = Math.floor(now/60000);
+    this.dueItems = pendingDeadlines(this.data.tasks,now,dayKey(new Date(now)));
+  }
+
   tick(): void {
     if (!this.ready) return;
+    const now = Date.now();
+    if (this.checkedMinute !== Math.floor(now/60000)) this.refreshDeadlines(now);
     this.seconds = Math.max(0,Math.ceil((this.data.focusEnd - Date.now()) / 1000));
     if (!this.busy && this.data.focusEnd > 0 && this.seconds === 0) this.finishFocus(true);
   }
@@ -530,6 +548,8 @@ struct Index {
       if (this.tab === 1) {
         TextInput({placeholder:'截止日期 YYYY-MM-DD（可选）',text:this.detail}).maxLength(10)
           .onChange((s: string) => { this.detail = s; })
+        TextInput({placeholder:'截止时间 HH:mm（可选）',text:this.deadlineTime}).maxLength(5)
+          .onChange((s: string) => { this.deadlineTime = s; })
         TextInput({placeholder:'备注（可选）',text:this.notes}).maxLength(1400).onChange((s:string) => { this.notes = s; })
       } else {
         TextArea({placeholder:this.tab === 4 ? '答案' : '正文或备注',text:this.detail}).maxLength(this.tab === 3 ? 40000 : 1400)
@@ -661,6 +681,7 @@ struct Index {
     if (this.tab === 4) { Text('只显示今天已到期的卡片。').fontColor('#375749') }
     if (this.tab === 3) { this.knowledgeImport() }
     this.editor()
+    if (this.tab === 1) { this.deadlinePane(300) }
     if (this.tab === 1) { this.csvImport() }
     if (this.tab === 2) { this.icsImport() }
     if (this.shown().length === 0) { Text('暂无记录').fontColor('#375749') }
@@ -738,6 +759,24 @@ struct Index {
     }
   }
 
+  @Builder deadlinePane(limit: number) {
+    Column({space:7}) {
+      Text('截止提醒 · 仅应用内').fontWeight(FontWeight.Bold).fontColor(this.ink)
+      if (this.dueItems.length === 0) {
+        Text('暂无已逾期或即将到期的待办。').fontSize(13).fontColor('#375749')
+      }
+      ForEach(this.dueItems.slice(0,limit),(r:DueItem) => {
+        Text(r.title + ' · ' + r.label).fontSize(13).fontColor(r.priority === 0 ? '#923E30' : '#315B50')
+      },(r:DueItem):string => r.id.toString() + ':' + r.title + ':' + r.label)
+      if (this.dueItems.length > limit) {
+        if (this.tab === 0) {
+          Button('查看全部 ' + this.dueItems.length + ' 条').fontSize(13).backgroundColor(this.green)
+            .onClick(() => { this.go(1); })
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor('#FFFFFF').borderRadius(12)
+  }
+
   @Builder home() {
     Column({space:12}) {
       Text('今天的学习').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.ink)
@@ -754,6 +793,7 @@ struct Index {
         ' 张 · 积分 ' + this.data.points).fontColor(this.ink)
       Button('查看待办').backgroundColor(this.green).onClick(() => { this.go(1); })
     }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor('#DFEDE3').borderRadius(16)
+    this.deadlinePane(3)
     this.backupPane()
   }
 
