@@ -25,6 +25,8 @@ import { appendPrerequisite, prerequisitesReady, prerequisiteLabel } from '../da
 import { armFocus, settleFocus, pauseFocus, resumeFocus, focusMinutesStep, focusRemainingSeconds, focusTaskTitle, focusHistoryLine } from '../data/FocusBridge';
 import { Item, LocalStore, Workspace, cloneWorkspace, dayKey, newItem, shiftDay, validDay } from '../data/LocalStore';
 
+import { AgendaDay, weekAgenda } from '../data/WeekAgenda';
+
 @Entry
 @Component
 struct Index {
@@ -75,6 +77,7 @@ struct Index {
   @State csvPreview: PortableTask[] = [];
   @State detail: string = '';
   @State date: string = dayKey(new Date());
+  @State calendarWeekly: boolean = false;
   @State query: string = '';
   @State edit: number = 0;
   @State reveal: number = 0;
@@ -1724,7 +1727,71 @@ struct Index {
     }
   }
 
+  calendarDate(): string {
+    return validDay(this.date) ? this.date : dayKey(new Date());
+  }
+
+  moveWeek(delta: number): void {
+    const target=shiftDay(this.calendarDate(),delta*7);
+    if (validDay(target)) this.openAgendaDate(target,true);
+  }
+
+  openAgendaDate(day: string, weekly: boolean): void {
+    if (!validDay(day) || this.busy) return;
+    if (this.date!==day) {
+      this.clearForm();
+      this.fixedOpen=false;
+      this.fixedDraft=[];
+      this.fixedMoveId=0;
+      this.fixedMoveDraft=[];
+    }
+    this.date=day;
+    this.calendarWeekly=weekly;
+  }
+
+  @Builder weekPanel() {
+    Row({space:6}) {
+      Button('上周').fontSize(13).layoutWeight(1).onClick(()=>{this.moveWeek(-1);})
+      Button('今天').fontSize(13).layoutWeight(1)
+        .onClick(()=>{this.openAgendaDate(dayKey(new Date()),true);})
+      Button('下周').fontSize(13).layoutWeight(1).onClick(()=>{this.moveWeek(1);})
+    }.width('100%')
+    Text('周一至周日 · 点日期查看和编辑当天记录').fontSize(13).fontColor('#375749')
+    ForEach(weekAgenda(this.data,this.calendarDate()),(d: AgendaDay)=>{
+      Column({space:5}) {
+        Button(d.weekday+' '+d.day+(d.day===dayKey(new Date())?' · 今天':''))
+          .fontSize(13).width('100%').backgroundColor(d.day===this.date?this.green:'#5D7667')
+          .onClick(()=>{this.openAgendaDate(d.day,false);})
+        Text('日程 '+d.events.length+' · 截止待办 '+d.tasks.length).fontSize(13).fontColor(this.ink)
+        ForEach(d.events.slice(0,2),(event: Item)=>{
+          Text((event.eventDuration===1440?'全天':event.eventStart>=0?eventTime(event.eventStart,event.eventDuration):'未定时间')
+            +' · '+event.title).fontSize(13).fontColor(this.ink).maxLines(2)
+        },(event: Item):string=>event.id+':'+event.title+':'+event.eventStart+':'+event.eventDuration)
+        ForEach(d.tasks.slice(0,2),(task: Item)=>{
+          Text('截止 · '+dueTimeLabel(task.dueMinute)+' · '+task.title).fontSize(13).fontColor(this.ink).maxLines(2)
+        },(task: Item):string=>task.id+':'+task.title+':'+task.dueMinute)
+        if (d.events.length>2 || d.tasks.length>2) {
+          Text('更多记录请点日期查看').fontSize(12).fontColor('#375749')
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
+        .backgroundColor(d.day===this.date?'#E2EFE6':'#FFFFFF').borderRadius(9)
+    },(d: AgendaDay):string=>d.day+':'+(d.day===this.date).toString())
+  }
+
   @Builder records() {
+    if (this.tab === 2) {
+      Row({space:8}) {
+        Button('日视图').layoutWeight(1).backgroundColor(!this.calendarWeekly?this.green:'#5D7667')
+          .onClick(()=>{this.calendarWeekly=false;})
+        Button('周视图').layoutWeight(1).backgroundColor(this.calendarWeekly?this.green:'#5D7667')
+          .onClick(()=>{this.openAgendaDate(this.calendarDate(),true);})
+      }.width('100%')
+    }
+    if (this.tab===2 && this.calendarWeekly) { this.weekPanel() }
+    else { this.dayRecords() }
+  }
+
+  @Builder dayRecords() {
     if (this.tab === 2) {
       Row({space:8}) {
         Button('前一天').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.moveDay(-1); })
