@@ -3,6 +3,7 @@ import { StudyBackup, BACKUP_BYTES, makeStudyBackup, readStudyBackup, mergeStudy
 import { saveBackupFile } from '../data/BackupFile';
 import { DueItem, dueTimeLabel, toDueMinute, pendingDeadlines } from '../data/DeadlineBridge';
 import { CalendarComparison, applyCalendar, compareCalendar } from '../data/CalendarImportPlan';
+import { LocalPlanDraft, PlannedSlot, PlanRejection, eligibleLocalPlan, previewLocalPlan, commitLocalPlan } from '../data/LocalPlanner';
 import { common } from '@kit.AbilityKit';
 import { selectText, selectTexts } from '../data/SelectedText';
 import { CanvasReadSession, CanvasPreview, CourseChoice, CanvasKnowledge, CanvasPageChoice } from '../data/CanvasBridge';
@@ -52,8 +53,13 @@ struct Index {
   @State query: string = '';
   @State edit: number = 0;
   @State reveal: number = 0;
-  @State goal: string = '';
-  @State draftPlan: Item[] = [];
+  @State draftPlan: LocalPlanDraft | null = null;
+  @State planTasks: number[] = [];
+  @State planWindow: number = 1;
+  @State planDuration: number = 60;
+  private planStarts: number[] = [540,840,1080];
+  private planEnds: number[] = [720,1080,1260];
+  private planLabels: string[] = ['09:00–12:00','14:00–18:00','18:00–21:00'];
   @State selectedMinutes: number = 25;
   @State seconds: number = 0;
   private readonly store: LocalStore = new LocalStore();
@@ -479,36 +485,34 @@ struct Index {
     if (await this.save(next,'下次复习：' + row.date)) this.reveal = 0;
   }
 
+  choosePlanTask(id: number): void {
+    if (!this.planTasks.includes(id) && this.planTasks.length >= 12) { this.notice = '每次最多选择 12 项任务。'; return; }
+    this.planTasks = this.planTasks.includes(id) ? this.planTasks.filter((v:number):boolean=>v!==id) : this.planTasks.concat([id]);
+    this.draftPlan = null;
+  }
+
   makePlan(): void {
-    const label = this.goal.trim();
-    if (!label) { this.notice = '先输入一个学习目标。'; return; }
-    const today = dayKey(new Date());
-    const parts: string[] = ['整理范围与资料','集中练习并记录错题','自测与回顾'];
-    const proposed: Item[] = [];
-    for (let index = 0; index < parts.length; index++) {
-      const item = new Item();
-      item.id = index + 1;
-      item.title = label + '：' + parts[index];
-      item.date = shiftDay(today,index);
-      proposed.push(item);
-    }
-    this.draftPlan = proposed;
-    this.notice = '草案尚未写入待办。';
+    this.draftPlan = null;
+    try {
+      this.draftPlan = previewLocalPlan(this.data,this.planTasks,this.planStarts[this.planWindow],
+        this.planEnds[this.planWindow],this.planDuration,Date.now());
+      this.notice = '只预览，尚未写入日历。';
+    } catch (error) { this.notice = error instanceof Error ? error.message : '无法生成草稿。'; }
   }
 
   async applyPlan(): Promise<void> {
-    if (this.draftPlan.length === 0) return;
-    const next = cloneWorkspace(this.data);
-    if (next.tasks.length + this.draftPlan.length > 300) {
-      this.notice = '待办空间不足，未套用草案。';
-      return;
-    }
-    this.draftPlan.forEach((item: Item): void => {
-      next.tasks.push(newItem(next,item.title,'',item.date));
-    });
-    if (await this.save(next,'已写入 3 项待办及截止日')) {
-      this.draftPlan = [];
-      this.goal = '';
+    const draft = this.draftPlan;
+    if (!draft || this.busy) return;
+    try {
+      const next = commitLocalPlan(this.data,draft,this.planTasks,this.planStarts[this.planWindow],
+        this.planEnds[this.planWindow],this.planDuration,Date.now());
+      if (await this.save(next,'已新增 ' + draft.blocks.length + ' 段学习日程，原待办和截止时间未修改。')) {
+        this.draftPlan = null;
+        this.planTasks = [];
+      }
+    } catch (error) {
+      this.draftPlan = null;
+      this.notice = error instanceof Error ? error.message : '未写入日历。';
     }
   }
 
@@ -991,16 +995,42 @@ struct Index {
   }
 
   @Builder planning() {
-    Text('把一个目标拆成三天的学习待办。').fontColor('#375749')
-    TextInput({placeholder:'例如：复习统计学期末',text:this.goal}).maxLength(45)
-      .onChange((s: string) => { this.goal = s; this.draftPlan = []; })
-    Button('预览三天计划').backgroundColor(this.green).onClick(() => { this.makePlan(); })
-    ForEach(this.draftPlan, (r: Item) => {
-      Text(r.date + ' · ' + r.title).fontColor(this.ink)
-    }, (r: Item): string => r.id.toString() + r.title)
-    if (this.draftPlan.length > 0) {
-      Button('确认加入待办').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.applyPlan(); })
+    Text('离线规划 · 从现有待办安排未来三天').fontWeight(FontWeight.Bold).fontColor(this.ink)
+    Text('选择每天有空的时段和每项预计耗时。自动避开现有日程，未定时间的日程按当天占用处理。')
+      .fontSize(13).fontColor('#375749')
+    Row({space:6}) {
+      ForEach([0,1,2],(p:number) => {
+        Button(this.planLabels[p]).fontSize(12).layoutWeight(1).backgroundColor(this.planWindow===p ? this.green : '#5D7667')
+          .onClick(() => { this.planWindow=p; this.draftPlan=null; })
+      },(p:number):string => p.toString())
+    }.width('100%')
+    Text('每项预计耗时').fontSize(13).fontColor(this.ink)
+    Row({space:6}) {
+      ForEach([30,45,60,90,120],(m:number) => {
+        Button(m.toString()).layoutWeight(1).fontSize(12).backgroundColor(this.planDuration===m ? this.green : '#5D7667')
+          .onClick(() => { this.planDuration=m; this.draftPlan=null; })
+      },(m:number):string=>m.toString())
+    }.width('100%')
+    Text('已选 ' + this.planTasks.length + ' 项 · 分钟 / 项').fontSize(13).fontColor(this.ink)
+    Button('预览学习时段').backgroundColor(this.green).enabled(!this.busy && this.planTasks.length>0)
+      .onClick(() => { this.makePlan(); })
+    if (this.draftPlan !== null) {
+      ForEach(this.draftPlan.blocks,(b:PlannedSlot) => {
+        Text(b.day + ' ' + eventTime(b.startMinute,b.durationMinutes) + ' · ' + b.title)
+          .fontSize(13).fontColor(this.ink)
+      },(b:PlannedSlot):string=>b.taskId.toString()+b.day+b.startMinute.toString())
+      ForEach(this.draftPlan.skipped,(r:PlanRejection) => {
+        Text('未安排 · ' + r.title + '：' + r.reason).fontSize(13).fontColor('#923E30')
+      },(r:PlanRejection):string=>r.id.toString())
+      if (this.draftPlan.blocks.length > 0) {
+        Button('确认写入日历').backgroundColor(this.green).enabled(!this.busy).onClick(() => { this.applyPlan(); })
+      }
     }
+    ForEach(eligibleLocalPlan(this.data),(task:Item) => {
+      Button((this.planTasks.includes(task.id) ? '✓ ' : '+ ') + task.title + (task.date ? ' · ' + task.date : ''))
+        .fontSize(14).width('100%').backgroundColor(this.planTasks.includes(task.id) ? this.green : '#5D7667')
+        .enabled(!this.busy).onClick(() => { this.choosePlanTask(task.id); })
+    },(task:Item):string=>task.id.toString()+task.title+task.date)
   }
 
   @Builder rewards() {

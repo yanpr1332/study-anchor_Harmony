@@ -14,6 +14,7 @@ export class Item {
   eventUid: string = '';
   sourceFile: string = '';
   sourceWeb: string = '';
+  planTaskId: number = 0;
   canvasKey: string = '';
   priority: string = 'normal';
   status: string = 'todo';

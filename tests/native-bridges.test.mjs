@@ -22,6 +22,7 @@ async function harness(path, mocks) {
       if (name === '../vendor/desktop/timed-transcript') return load('vendor/desktop/timed-transcript.ts');
       if (name === '../vendor/desktop/task-reminder-model') return load('vendor/desktop/task-reminder-model.ts');
       if (name === './TranscriptBridge') return load('data/TranscriptBridge.ts');
+      if (name === '../vendor/desktop/fixed-calendar-model') return load('vendor/desktop/fixed-calendar-model.ts');
       throw Error('Unexpected module: '+name+' from '+parent.identifier);
     });
     return mod;
@@ -410,4 +411,31 @@ test('preserves Canvas provenance in local study backup without accepting arbitr
  const restored=api.readStudyBackup(JSON.stringify(backup));
  assert.equal(restored.notes[0].sourceWeb,src);
  assert.throws(()=>api.readStudyBackup(JSON.stringify({...backup,notes:[{...backup.notes[0],sourceWeb:'https://unknown.example/x'}]})),/未导入/);
+});
+
+async function plannerHarness(){
+ return harness('data/LocalPlanner.ts',{'./planning-model':{},'./WorkspaceModel':{
+   Item:FakeBackupItem,Workspace:FakeBackupWorkspace,cloneWorkspace:x=>JSON.parse(JSON.stringify(x)),
+   validDay:s=>/^2026-12-(?:08|09|10|11)$/.test(s),
+   dayKey:d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),
+   shiftDay:(d,n)=>'2026-12-'+String(Number(d.slice(-2))+n).padStart(2,'0'),
+   newItem:(data,title,detail,date)=>Object.assign(new FakeBackupItem(),{id:data.nextId++,title,detail,date})
+ }});
+}
+test('uses real calendar busy windows and commits only complete plans without changing tasks',async()=>{
+ const api=await plannerHarness();
+ const ws=Object.assign(new FakeBackupWorkspace(),{nextId:3,
+   tasks:[{id:1,title:'Plan QA',date:'2026-12-08',dueMinute:1260,status:'todo',done:false}],
+   events:[{id:2,title:'Class',date:'2026-12-08',eventStart:1140,eventDuration:60}]});
+ const now=new Date('2026-12-08T17:59:00').getTime();
+ const draft=api.previewLocalPlan(ws,[1],1080,1260,120,now);
+ assert.equal(draft.blocks.map(x=>x.startMinute+':'+x.durationMinutes).join(','),'1080:60,1200:60');
+ assert.equal(ws.events.length,1);
+ const confirmed=api.commitLocalPlan(ws,draft,[1],1080,1260,120,now);
+ assert.equal(confirmed.events.length,3);
+ assert.equal(confirmed.tasks[0].dueMinute,1260);
+ assert.equal(api.eligibleLocalPlan(confirmed).length,0);
+ ws.events[0].eventDuration=75;
+ assert.throws(()=>api.commitLocalPlan(ws,draft,[1],1080,1260,120,now),/重新预览/);
+ assert.equal(api.previewLocalPlan(ws,[1],1080,1260,120,now).skipped.length,1);
 });

@@ -86,3 +86,7 @@ Canvas 上游模型 blob：`212e9766eada82912aa7da5a8fb07b57236e2483`，原样�
 ## 0.12.0 Canvas 课程页面知识候选
 
 通过 [Canvas Pages API](https://developerdocs.instructure.com/services/canvas/resources/pages) 只列出用户所选课程中的已发布且未标记锁定的页面。用户再点选一页读正文，复用桌面 HTML 纯文本提取，不渲染 HTML、图片或附件，也不执行页面内链接。确认后才把纯文本和同源页面标识保存到本机；旧版本不会被覆盖。不等同于 Canvas Modules、附件或真实账号验收。
+
+## 0.13.0 本机约束排程
+
+参照桌面 [CAL-06 离线分段排程](https://github.com/yanpr1332/study-anchor/blob/43ecdcf66c3ef2581170a16e6e92ade71cdad242/docs/w5/89_P0_OFFLINE_SPLIT_PLANNING.md)，复用原日期计算、精确截止及日程重叠工具，改写鸿蒙本地规划窗口。用户选现有待办与每天有空的时段（3 组预设），每项采用同一个预计耗时；只排未来三天、15 分钟网格，避开已有课表以及已启用的学习安排。能连续则优先，不足则在截止前分段；无法排足的任务不做部分写入。昨日或已到期任务不会自动补排，暂无依赖编辑、批量撤销、独立休息窗口和 AI 排程。没有时间的日程保守占用全天。备份保留学习时段，但不跨恢复关联旧任务 ID。
